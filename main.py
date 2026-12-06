@@ -34,10 +34,11 @@ log = logging.getLogger("bot")
 
 # ======================= НАСТРОЙКИ =======================
 # ---- Впиши значения сюда (между кавычками) ИЛИ задай переменными на Render. Если здесь пусто — берётся с Render.
+# Токен лучше НЕ хранить в коде (особенно если код лежит на GitHub): задай переменную TOKEN на Render.
 BOT_TOKEN = "269:c2SH4Sd8u2ugAoC03QnPa51c7nuqd4qBFTK"        # токен из @BotFather, например "123456:AAH..."
 DB_URL = ""           # строка подключения из Supabase (URI)
 WEBAPP = ""           # адрес сервиса, например "https://crone.onrender.com"
-API_SERVER = "https://31.76.29.36:8081"   # свой сервер Bot API (оставь "" для обычного Telegram)
+API_SERVER = "https://31.76.29.36:8081/bot"   # свой сервер Bot API (оставь "" для обычного Telegram)
 
 
 def _clean(v: str) -> str:
@@ -60,7 +61,13 @@ INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
 ADMIN_USERNAME = "sardelka"
-# Админы: Telegram-ID, веб-аккаунт с ID 26 (в базе это -26; настоящий TG-аккаунт с ID 26 не существует),
+# Админом по СВОЕМУ НАСТОЯЩЕМУ Telegram-ID автоматически становится аккаунт с одним из этих username.
+# Username берётся из подписанных данных Telegram, подделать его нельзя. ID запоминается в базе навсегда.
+# Добавить ещё: переменная ADMIN_USERNAMES (через запятую). Выключить это правило: ADMIN_BY_USERNAME=0
+ADMIN_USERNAMES = {ADMIN_USERNAME.lower()} | {
+    x.lower() for x in re.findall(r"[A-Za-z0-9_]{4,32}", os.environ.get("ADMIN_USERNAMES", ""))}
+ADMIN_BY_USERNAME = os.environ.get("ADMIN_BY_USERNAME", "1") != "0"
+# Админы по ID: Telegram-ID, веб-аккаунт с ID 26 (в базе это -26; настоящего TG-аккаунта с ID 26 не существует),
 # плюс всё из переменной ADMIN_IDS (через запятую, можно с минусом для веб-аккаунтов)
 DEFAULT_ADMINS = {1780243634, 26, -26} | {int(x) for x in re.findall(r"-?\d+", os.environ.get("ADMIN_IDS", ""))}
 
@@ -142,6 +149,21 @@ _total = [0.0, 0]
 
 def is_admin(uid: int) -> bool:
     return uid in admin_cache
+
+
+async def claim_admin_by_username(uid: int, username: Optional[str]) -> bool:
+    """Telegram-аккаунт с username из ADMIN_USERNAMES получает админку по своему настоящему ID."""
+    if not ADMIN_BY_USERNAME or uid <= 0 or not username or username.lower() not in ADMIN_USERNAMES:
+        return False
+    if uid not in admin_cache:
+        try:
+            async with db_pool.acquire() as c:
+                await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
+        except Exception:
+            log.exception("claim_admin")
+        admin_cache.add(uid)
+        log.info("Админ по username @%s -> ID %s", username, uid)
+    return True
 
 
 def display_id(uid: int) -> int:
@@ -604,6 +626,7 @@ async def access_middleware(handler, event, data):
     if user is None or user.is_bot:
         return await handler(event, data)
     mark_online(user.id)
+    await claim_admin_by_username(user.id, user.username)
     banned, until = await user_status(user.id, user.username)
     if banned and not is_admin(user.id):
         if isinstance(event, types.CallbackQuery):
@@ -652,7 +675,24 @@ async def cmd_start(message: types.Message):
 
 @router.message(Command("id"))
 async def cmd_id(message: types.Message):
-    await message.answer(f"🆔 Твой ID: <code>{message.from_user.id}</code>")
+    uid = message.from_user.id
+    await message.answer(f"🆔 Твой настоящий ID: <code>{uid}</code>\n"
+                         f"👑 Админ: <b>{'да' if is_admin(uid) else 'нет'}</b>")
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: types.Message):
+    uid = message.from_user.id
+    if not is_admin(uid):
+        await message.answer(f"🚫 Нет доступа.\n\nТвой ID: <code>{uid}</code>\n"
+                             f"Чтобы стать админом, добавь этот ID в переменную ADMIN_IDS на Render.")
+        return
+    if not WEBAPP_URL:
+        await message.answer("⚠️ Не задан WEBAPP_URL, не могу открыть панель.")
+        return
+    b = InlineKeyboardBuilder()
+    b.button(text="💀 Открыть админ-панель", web_app=WebAppInfo(url=WEBAPP_URL + "/admin"))
+    await message.answer("💀 <b>Админ-панель</b>", reply_markup=b.as_markup())
 
 
 @router.callback_query()
@@ -701,14 +741,15 @@ def validate_init_data(init_data: str) -> Optional[dict]:
 
 
 async def authenticate(request: web.Request):
+    """(id, username, из_telegram). Из Telegram — значит ID подписан Telegram и это настоящий ID клиента."""
     init = request.headers.get("X-Init-Data", "")
     if init:
         u = validate_init_data(init)
-        return (int(u["id"]), u.get("username")) if u else None
+        return (int(u["id"]), u.get("username"), True) if u else None
     tok = request.headers.get("X-Token", "")
     if tok:
         row = await session_user(tok)
-        return (row["user_id"], row["login"]) if row else None
+        return (row["user_id"], row["login"], False) if row else None
     return None
 
 
@@ -726,8 +767,10 @@ def api_route(fn, admin: bool = False):
             auth = await authenticate(request)
             if not auth:
                 return web.json_response({"error": "auth"}, status=401)
-            uid, uname = auth
+            uid, uname, from_tg = auth
             mark_online(uid)
+            if from_tg:
+                await claim_admin_by_username(uid, uname)
             body = await read_json(request)
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
@@ -843,7 +886,8 @@ def read_bet(body: dict) -> int:
 async def api_me(uid: int, body: dict):
     info, g, total = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count())
     return {
-        "user": {"id": uid, "display_id": display_id(uid), "username": info["username"],
+        "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "web",
+                 "username": info["username"],
                  "balance": info["balance"], "spent": info["spent"],
                  "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None},
         "config": public_config(),
@@ -989,7 +1033,7 @@ async def adm_stats(uid: int, body: dict):
             "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE user_id>0) AS tg, "
             "COUNT(*) FILTER (WHERE user_id<0) AS web, COUNT(*) FILTER (WHERE is_banned) AS banned, "
             "COALESCE(SUM(balance),0)::bigint AS money FROM users")
-    return {**dict(r), "online": online_count()}
+    return {**dict(r), "online": online_count(), "me": display_id(uid)}
 
 
 async def adm_find(uid: int, body: dict):
