@@ -7,6 +7,7 @@ import logging
 import os
 import random
 import re
+import secrets
 import ssl
 import time
 from datetime import datetime, timedelta
@@ -63,6 +64,9 @@ ADMIN_USERNAME = "sardelka"
 # Username берётся из подписанных данных Telegram, подделать его нельзя.
 # У остальных игроков панели нет, и открыть её они не могут.
 ADMIN_USERNAMES = {ADMIN_USERNAME.lower()}
+# Вход в админку из браузера (без Telegram): ключ вводится один раз на странице /admin.
+# Задай свой ключ переменной ADMIN_KEY на Render. Если не задан, ключ выводится в логи при запуске.
+ADMIN_KEY = _clean(os.environ.get("ADMIN_KEY", "")) or hashlib.sha256(b"admin:" + TOKEN.encode()).hexdigest()[:20]
 
 # Жёсткая привязка «ID из мини-аппа -> настоящий ID». Переменная ID_ALIAS на Render: 5:26,7:31
 FIXED_ALIASES = {int(a): int(b) for a, b in
@@ -281,6 +285,7 @@ async def wipe_all():
             await c.execute("DELETE FROM mines_games")
             await c.execute("DELETE FROM user_promo_uses")
             await c.execute("DELETE FROM promocodes")
+            await c.execute("DELETE FROM guest_accounts")
             await c.execute("DELETE FROM web_sessions WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM web_accounts WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM users WHERE user_id <> ALL($1::bigint[])", keep)
@@ -305,6 +310,8 @@ async def init_db():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
         await c.execute("CREATE TABLE IF NOT EXISTS app_meta (k TEXT PRIMARY KEY, v TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
+        await c.execute("CREATE TABLE IF NOT EXISTS guest_accounts (user_id BIGINT PRIMARY KEY, "
+                        "token_hash TEXT UNIQUE NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("DELETE FROM admins")          # админы теперь только по username
@@ -417,8 +424,35 @@ async def get_top(limit: int = 10):
     # только те, кто реально играл после обнуления
     async with db_pool.acquire() as c:
         return await c.fetch(
-            "SELECT user_id, username, balance FROM users WHERE user_id>0 AND balance>0 AND spent>0 "
+            "SELECT user_id, username, balance FROM users WHERE balance>0 AND spent>0 "
             "ORDER BY balance DESC, user_id LIMIT $1", limit)
+
+
+# ======================= ГОСТЕВЫЕ АККАУНТЫ (сайт без Telegram и без регистрации) =======================
+# Заходишь на сайт, аккаунт создаётся сам, ID по порядку: 1, 2, 3... Привязан к браузеру (токен в localStorage).
+def _tok_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def create_guest():
+    token = secrets.token_urlsafe(32)
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            await c.execute("SELECT pg_advisory_xact_lock(7001)")
+            n = await c.fetchval(
+                "SELECT g FROM generate_series(1, (SELECT COUNT(*) FROM users WHERE user_id<0) + 1) g "
+                "WHERE NOT EXISTS (SELECT 1 FROM users WHERE user_id = -g) ORDER BY g LIMIT 1")
+            uid = -int(n)
+            await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0)",
+                            uid, START_BALANCE)
+            await c.execute("INSERT INTO guest_accounts (user_id, token_hash) VALUES ($1,$2)",
+                            uid, _tok_hash(token))
+    return uid, token
+
+
+async def guest_user(token: str) -> Optional[int]:
+    async with db_pool.acquire() as c:
+        return await c.fetchval("SELECT user_id FROM guest_accounts WHERE token_hash=$1", _tok_hash(token))
 
 
 # ======================= ПРОМОКОДЫ =======================
@@ -798,6 +832,12 @@ async def authenticate(request: web.Request):
             if guess:
                 await set_alias(uid, guess)
         return alias_cache.get(uid, uid), uname, True
+    tok = request.headers.get("X-Token", "")
+    if tok:
+        uid = await guest_user(tok)
+        if uid is None:
+            return None
+        return uid, None, False
     return None
 
 
@@ -812,6 +852,14 @@ async def read_json(request: web.Request) -> dict:
 def api_route(fn, admin: bool = False):
     async def wrapper(request: web.Request):
         try:
+            if admin:
+                akey = request.headers.get("X-Admin-Key", "")
+                if akey:
+                    if hmac.compare_digest(akey.encode(), ADMIN_KEY.encode()):
+                        return web.json_response(await fn(0, await read_json(request)))
+                    if not rate_ok(request, 10, 300):
+                        return web.json_response({"error": "rate"}, status=429)
+                    return web.json_response({"error": "forbidden"}, status=403)
             auth = await authenticate(request)
             if not auth:
                 return web.json_response({"error": "auth"}, status=401)
@@ -833,6 +881,36 @@ def api_route(fn, admin: bool = False):
             return web.json_response({"error": "server"}, status=500)
         return web.json_response(data)
     return wrapper
+
+
+auth_hits: dict = {}
+
+
+def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
+    ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote or "?")
+    now = time.time()
+    hits = [t for t in auth_hits.get(ip, []) if now - t < window]
+    if len(hits) >= limit:
+        auth_hits[ip] = hits
+        return False
+    hits.append(now)
+    auth_hits[ip] = hits
+    if len(auth_hits) > 5000:
+        for k in [k for k, v in auth_hits.items() if not v or now - v[-1] > window]:
+            auth_hits.pop(k, None)
+    return True
+
+
+async def auth_guest(request: web.Request):
+    """Создаёт аккаунт без регистрации: возвращает токен и ID."""
+    if not rate_ok(request, 20, 3600):
+        return web.json_response({"error": "rate"}, status=429)
+    try:
+        uid, token = await create_guest()
+    except Exception:
+        log.exception("guest")
+        return web.json_response({"error": "server"}, status=500)
+    return web.json_response({"token": token, "id": display_id(uid)})
 
 
 def public_config() -> dict:
@@ -864,7 +942,7 @@ def read_bet(body: dict) -> int:
 async def api_me(uid: int, body: dict):
     info, g, total = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count())
     return {
-        "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "web",
+        "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "guest",
                  "username": info["username"],
                  "balance": info["balance"], "spent": info["spent"],
                  "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None},
@@ -1011,7 +1089,7 @@ async def adm_stats(uid: int, body: dict):
             "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE user_id>0) AS tg, "
             "COUNT(*) FILTER (WHERE user_id<0) AS web, COUNT(*) FILTER (WHERE is_banned) AS banned, "
             "COALESCE(SUM(balance),0)::bigint AS money FROM users")
-    return {**dict(r), "online": online_count(), "me": display_id(uid)}
+    return {**dict(r), "online": online_count(), "me": display_id(uid) if uid else None}
 
 
 async def adm_find(uid: int, body: dict):
@@ -1156,6 +1234,7 @@ def build_web_app() -> web.Application:
     app.router.add_get("/", _page(INDEX_FILE))
     app.router.add_get("/admin", _page(ADMIN_FILE))
     app.router.add_get("/healthcheck", healthcheck)
+    app.router.add_post("/api/auth/guest", auth_guest)
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
@@ -1196,6 +1275,7 @@ async def main():
     log.info("Подключение к БД...")
     await init_db()
     log.info("Бот запущен!")
+    log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
     spawn(keepalive())
     if WEBAPP_URL:
         try:
