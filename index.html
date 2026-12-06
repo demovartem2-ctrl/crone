@@ -185,9 +185,7 @@ input[type=range]{padding:0;height:30px;background:none;border:0;accent-color:va
 .spinner{width:30px;height:30px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);margin:0 auto 12px;animation:rot .8s linear infinite}
 @keyframes rot{to{transform:rotate(360deg)}}
 .auth{padding-top:28px}
-.auth input{font-size:17px}
 .auth .prof h2{font-size:26px}
-.auth .hint{text-align:center;color:var(--muted);font-size:12.5px;margin-top:12px}
 #toast{position:fixed;left:50%;bottom:104px;transform:translate(-50%,20px);background:rgba(43,49,64,.96);border:1px solid var(--line);padding:11px 18px;border-radius:14px;opacity:0;transition:.25s;pointer-events:none;max-width:86%;text-align:center;z-index:20;box-shadow:0 10px 30px rgba(0,0,0,.4)}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #fx{position:fixed;inset:0;pointer-events:none;z-index:30}
@@ -225,25 +223,16 @@ const rnd = n => (Math.random() * n) | 0;
 const hapNote = t => { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
 const hapTap = () => { try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {} };
 
-let TOKEN = '';
-try { TOKEN = localStorage.getItem('token') || ''; } catch (e) {}
-function setToken(t) {
-  TOKEN = t || '';
-  try { if (t) localStorage.setItem('token', t); else localStorage.removeItem('token'); } catch (e) {}
-}
-
 const ERR = {
   funds: 'Недостаточно крон', banned: 'Ты забанен',
-  auth: INIT ? 'Сессия Telegram устарела — закрой мини-апп и открой снова' : 'Сессия устарела — войди заново',
+  auth: 'Сессия Telegram устарела — закрой мини-апп и открой снова',
   bad_bet: 'Неверная ставка', no_game: 'Игра уже завершена', empty: 'Сначала открой хотя бы одну клетку',
-  active: 'У тебя уже есть активная игра', bad_request: 'Неверный запрос', server: 'Ошибка сервера, попробуй позже',
-  bad_login: 'Логин: 3–20 символов, латиница, цифры, _', bad_password: 'Пароль: от 6 символов',
-  taken: 'Этот логин уже занят', wrong: 'Неверный логин или пароль', rate: 'Слишком много попыток, подожди пару минут'
+  active: 'У тебя уже есть активная игра', bad_request: 'Неверный запрос', server: 'Ошибка сервера, попробуй позже'
 };
 
 async function api(path, body = {}) {
   const headers = {'Content-Type': 'application/json'};
-  if (INIT) headers['X-Init-Data'] = INIT; else if (TOKEN) headers['X-Token'] = TOKEN;
+  if (INIT) headers['X-Init-Data'] = INIT;
   let r;
   try { r = await fetch('/api/' + path, {method: 'POST', headers, body: JSON.stringify(body)}); }
   catch (e) { throw new Error('Нет связи с сервером'); }
@@ -252,7 +241,6 @@ async function api(path, body = {}) {
   if (!r.ok) {
     const er = new Error(ERR[d.error] || ERR.server);
     er.code = d.error;
-    if (d.error === 'auth' && !INIT && !path.startsWith('auth/')) { setToken(''); S.me = null; showAuth('login'); }
     throw er;
   }
   return d;
@@ -282,7 +270,7 @@ const S = {
   mines: null, minesEnd: null,
   online: 0, total: 0, daily: null
 };
-let busy = false, pingStarted = false, AUTH_MODE = 'login';
+let busy = false, pingStarted = false;
 
 /* ---------- анимации ---------- */
 let tweenId = 0;
@@ -338,11 +326,15 @@ function userName() {
   return (tu && tu.first_name) || (S.me && S.me.user.username) || 'Игрок';
 }
 
+function onlHtml() {
+  return `<i class="dot"></i><span>ID ${esc(S.me.user.display_id)} · ${fmt(S.online)} онлайн</span>`;
+}
+
 function renderHeader() {
   const n = userName();
   $('#hname').textContent = n;
   $('#av').textContent = (n[0] || '🪙').toUpperCase();
-  $('#honl').innerHTML = `<i class="dot"></i><span>${fmt(S.online)} онлайн</span>`;
+  $('#honl').innerHTML = onlHtml();
   $('#bal').textContent = fmt(S.me.user.balance);
 }
 
@@ -352,45 +344,18 @@ async function pingLoop() {
     const d = await api('ping');
     S.online = d.online; S.total = d.total;
     if (!busy && d.balance !== S.me.user.balance) setBalance(d.balance);
-    $('#honl').innerHTML = `<i class="dot"></i><span>${fmt(S.online)} онлайн</span>`;
+    $('#honl').innerHTML = onlHtml();
     const t = $('#heroTotal'); if (t) t.textContent = `👥 ${fmt(S.total)} игроков`;
   } catch (e) { if (e.code === 'banned') toast(e.message); }
 }
 
-/* ---------- вход (для браузера) ---------- */
-function showAuth(mode) {
-  AUTH_MODE = mode || 'login';
+/* ---------- вне Telegram ---------- */
+function showAuth() {
   $('#app').classList.add('noauth');
-  const lg = $('#lg') ? $('#lg').value : '';
   $('#main').innerHTML = `<div class="view auth">
-    <div class="prof"><div class="av">🪙</div><h2>Кроны</h2><small>Войди, чтобы играть</small></div>
-    <div class="seg">
-      <button data-amode="login" class="${AUTH_MODE === 'login' ? 'on' : ''}">Вход</button>
-      <button data-amode="register" class="${AUTH_MODE === 'register' ? 'on' : ''}">Регистрация</button>
-    </div>
-    <div class="card">
-      <label>Логин</label>
-      <input id="lg" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="20" value="${esc(lg)}">
-      <label style="margin-top:14px">Пароль</label>
-      <input id="pw" type="password" autocomplete="${AUTH_MODE === 'login' ? 'current-password' : 'new-password'}" maxlength="64">
-    </div>
-    <button class="btn primary" data-act="auth">${AUTH_MODE === 'login' ? 'Войти' : 'Создать аккаунт'}</button>
-    <div class="hint">${AUTH_MODE === 'register' ? 'Логин: латиница, цифры и _ (3–20). Пароль от 6 символов.<br>' : ''}Стартовый баланс — 1 000 🪙</div>
+    <div class="prof"><div class="av">🪙</div><h2>Кроны</h2>
+    <small>Открой игру через Telegram-бота.<br>Аккаунт создаётся автоматически, регистрация не нужна.</small></div>
   </div>`;
-}
-
-async function doAuth() {
-  const login = ($('#lg').value || '').trim(), password = $('#pw').value || '';
-  if (!login || !password) return toast('Введи логин и пароль');
-  const d = await api('auth/' + AUTH_MODE, {login, password});
-  setToken(d.token);
-  await boot();
-}
-
-async function logout() {
-  try { await api('auth/logout'); } catch (e) {}
-  setToken(''); S.me = null; S.game = null; S.mines = null;
-  showAuth('login');
 }
 
 /* ---------- навигация ---------- */
@@ -457,6 +422,7 @@ function renderGames() {
       <div class="meta">
         <span class="pill"><i class="dot"></i> ${fmt(S.online)} онлайн</span>
         <span class="pill" id="heroTotal">👥 ${fmt(S.total)} игроков</span>
+        <span class="pill">🆔 ${esc(S.me.user.display_id)}</span>
       </div>
     </div>
     ${dailyHtml()}
@@ -883,7 +849,6 @@ async function renderTop() {
 function renderProfile() {
   const u = S.me.user;
   const n = userName();
-  const isTg = u.kind === 'tg';
   setView(`
     <div class="prof">
       <div class="av">${esc((n[0] || '🪙').toUpperCase())}</div>
@@ -891,7 +856,7 @@ function renderProfile() {
       <small>${u.username ? '@' + esc(u.username) : 'без username'}</small>
     </div>
     <div class="idcard">
-      <div><small>${isTg ? 'Твой Telegram ID' : 'ID аккаунта'}</small><b>${esc(u.display_id)}</b></div>
+      <div><small>Твой ID</small><b>${esc(u.display_id)}</b></div>
       <button class="btn" data-act="copyid">Копировать</button>
     </div>
     <div class="stats">
@@ -904,8 +869,7 @@ function renderProfile() {
       <div class="pbox"><input id="promo" placeholder="КОД" autocomplete="off" autocapitalize="characters"><button class="btn primary" data-act="promo">ОК</button></div>
     </div>
     ${S.me.is_admin ? '<button class="btn gold" data-act="admin" style="margin-bottom:10px">💀 Админ-панель</button>' : ''}
-    <button class="btn" data-act="support" style="margin-bottom:10px">🆘 Поддержка</button>
-    ${INIT ? '' : '<button class="btn" data-act="logout">🚪 Выйти из аккаунта</button>'}`);
+    <button class="btn" data-act="support">🆘 Поддержка</button>`);
 }
 
 async function usePromo() {
@@ -931,16 +895,10 @@ document.addEventListener('input', e => {
     setPct(75 * Math.pow(0.01 / 75, e.target.value / 1000), 'slide');
   }
 });
-document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && (e.target.id === 'lg' || e.target.id === 'pw')) guard(doAuth);
-});
 
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-tab],[data-game],[data-act],[data-bet],[data-diff],[data-pct],[data-cell],[data-amode]');
+  const t = e.target.closest('[data-tab],[data-game],[data-act],[data-bet],[data-diff],[data-pct],[data-cell]');
   if (!t) return;
-
-  if (t.dataset.amode) { showAuth(t.dataset.amode); return; }
-  if (t.dataset.act === 'auth') { guard(doAuth); return; }
   if (!S.me) return;
 
   if (t.dataset.tab) { S.tab = t.dataset.tab; if (S.tab === 'games') S.game = null; renderTab(); return; }
@@ -971,7 +929,6 @@ document.addEventListener('click', e => {
     case 'mretry': S.minesEnd = null; renderMines(); break;
     case 'promo': guard(usePromo); break;
     case 'daily': guard(claimDaily); break;
-    case 'logout': guard(logout); break;
     case 'copyid': hapTap(); copyText(String(S.me.user.display_id)); break;
     case 'admin': location.href = '/admin' + location.hash; break;
     case 'support':
@@ -992,6 +949,13 @@ async function boot() {
   $('#app').classList.remove('noauth');
   renderHeader();
   renderTab();
+  try {                                   // при первом заходе показываем ID
+    const wk = 'welcomed_' + me.user.display_id;
+    if (!localStorage.getItem(wk)) {
+      localStorage.setItem(wk, '1');
+      setTimeout(() => toast('🎉 Аккаунт создан! Твой ID: ' + me.user.display_id), 600);
+    }
+  } catch (e) {}
   if (!pingStarted) {
     pingStarted = true;
     setInterval(pingLoop, 25000);
@@ -1000,12 +964,9 @@ async function boot() {
 }
 
 (async function init() {
-  if (!INIT && !TOKEN) return showAuth('login');
+  if (!INIT) return showAuth();
   try { await boot(); }
-  catch (e) {
-    if (!INIT && e.code === 'auth') return;
-    $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`;
-  }
+  catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`; }
 })();
 </script>
 </body>
