@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl
 
+import aiohttp
 import asyncpg
 from aiogram import Bot, Dispatcher, F, Router, types
 from aiogram.client.default import DefaultBotProperties
@@ -46,8 +47,13 @@ INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
 ADMIN_USERNAME = "sardelka"
-# админы: этот ID + всё, что указано в переменной ADMIN_IDS (через запятую)
-DEFAULT_ADMINS = {1780243634} | {int(x) for x in re.findall(r"\d+", os.environ.get("ADMIN_IDS", ""))}
+# Админы: Telegram-ID, веб-аккаунт с ID 26 (в базе это -26; настоящий TG-аккаунт с ID 26 не существует),
+# плюс всё из переменной ADMIN_IDS (через запятую, можно с минусом для веб-аккаунтов)
+DEFAULT_ADMINS = {1780243634, 26, -26} | {int(x) for x in re.findall(r"-?\d+", os.environ.get("ADMIN_IDS", ""))}
+
+# Одноразовая полная очистка при запуске. Метка хранится в БД: пока она не меняется — очистка повторно не запускается.
+# Хочешь снести всё ещё раз — поменяй строку и перезапусти.
+WIPE_TAG = "wipe-2026-12-06"
 
 START_BALANCE = 1000
 MIN_BET = 10
@@ -125,7 +131,30 @@ def is_admin(uid: int) -> bool:
     return uid in admin_cache
 
 
+def display_id(uid: int) -> int:
+    """Настоящий ID для показа: у Telegram-игроков — их TG-ID, у веб-аккаунтов — положительный номер."""
+    return abs(int(uid))
+
+
 # ======================= БАЗА ДАННЫХ =======================
+async def wipe_all():
+    """Полная очистка: все игроки, промокоды, игры, сессии. Сохраняются только аккаунты админов (с нулевым балансом)."""
+    keep = sorted(admin_cache)
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            await c.execute("DELETE FROM mines_games")
+            await c.execute("DELETE FROM user_promo_uses")
+            await c.execute("DELETE FROM promocodes")
+            await c.execute("DELETE FROM web_sessions WHERE user_id <> ALL($1::bigint[])", keep)
+            await c.execute("DELETE FROM web_accounts WHERE user_id <> ALL($1::bigint[])", keep)
+            await c.execute("DELETE FROM users WHERE user_id <> ALL($1::bigint[])", keep)
+            await c.execute("UPDATE users SET balance=0, spent=0, streak=0, last_daily=NULL, "
+                            "is_banned=FALSE, ban_until=NULL")
+    status_cache.clear()
+    online_seen.clear()
+    _total[0] = 0.0
+
+
 async def init_db():
     global db_pool
     if not DATABASE_URL:
@@ -138,9 +167,17 @@ async def init_db():
     async with db_pool.acquire() as c:
         if SCHEMA_FILE.exists():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
+        await c.execute("CREATE TABLE IF NOT EXISTS app_meta (k TEXT PRIMARY KEY, v TEXT)")
         for aid in DEFAULT_ADMINS:
             await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", aid)
         admin_cache.update(r["user_id"] for r in await c.fetch("SELECT user_id FROM admins"))
+        done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
+    if done != WIPE_TAG:
+        log.warning("Выполняю полную очистку базы (%s)", WIPE_TAG)
+        await wipe_all()
+        async with db_pool.acquire() as c:
+            await c.execute("INSERT INTO app_meta (k, v) VALUES ('wipe', $1) "
+                            "ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", WIPE_TAG)
 
 
 async def touch_user(uid: int, username: Optional[str]):
@@ -228,14 +265,20 @@ async def find_user_id(identifier: str) -> Optional[int]:
         return None
     async with db_pool.acquire() as c:
         if re.fullmatch(r"-?\d{1,18}", ident):
-            return await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", int(ident))
+            n = int(ident)
+            found = await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", n)
+            if found is None and n > 0:
+                # веб-аккаунты хранятся с минусом, а показываются положительным номером
+                found = await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", -n)
+            return found
         return await c.fetchval("SELECT user_id FROM users WHERE LOWER(username)=$1", ident.lower())
 
 
 async def get_top(limit: int = 10):
+    # только те, кто реально играл после обнуления
     async with db_pool.acquire() as c:
         return await c.fetch(
-            "SELECT user_id, username, balance FROM users WHERE balance>0 "
+            "SELECT user_id, username, balance FROM users WHERE balance>0 AND spent>0 "
             "ORDER BY balance DESC, user_id LIMIT $1", limit)
 
 
@@ -408,13 +451,13 @@ async def start_mines(uid: int, diff: int, bet: int):
                     "UPDATE users SET balance=balance-$1, spent=spent+$1 "
                     "WHERE user_id=$2 AND balance>=$1 RETURNING balance", bet, uid)
                 if bal is None:
-                    return "funds"
+                    return "funds", None
                 await c.execute(
                     "INSERT INTO mines_games (user_id, bet, diff, mines, opened) VALUES ($1,$2,$3,$4,$5)",
                     uid, bet, diff, mines, [])
     except asyncpg.UniqueViolationError:
-        return "active"
-    return {"bet": bet, "diff": diff, "mines": mines, "opened": []}
+        return "active", None
+    return {"bet": bet, "diff": diff, "mines": mines, "opened": []}, bal
 
 
 async def mines_open(uid: int, idx: int):
@@ -781,8 +824,8 @@ def read_bet(body: dict) -> int:
 async def api_me(uid: int, body: dict):
     info, g, total = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count())
     return {
-        "user": {"id": uid, "username": info["username"], "balance": info["balance"],
-                 "spent": info["spent"],
+        "user": {"id": uid, "display_id": display_id(uid), "username": info["username"],
+                 "balance": info["balance"], "spent": info["spent"],
                  "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None},
         "config": public_config(),
         "mines": mines_view(g) if g else None,
@@ -848,12 +891,12 @@ async def api_mines_start(uid: int, body: dict):
     if diff not in MINES_LEVELS:
         raise ApiError("bad_request")
     bet = read_bet(body)
-    res = await start_mines(uid, diff, bet)
+    res, bal = await start_mines(uid, diff, bet)
     if res == "funds":
         raise ApiError("funds")
     if res == "active":
         raise ApiError("active")
-    return {"game": mines_view(res), "balance": await get_balance(uid)}
+    return {"game": mines_view(res), "balance": bal}
 
 
 async def api_mines_open(uid: int, body: dict):
@@ -892,7 +935,7 @@ async def api_mines_cashout(uid: int, body: dict):
 
 async def api_top(uid: int, body: dict):
     rows = await get_top(10)
-    return {"top": [{"name": f"@{r['username']}" if r["username"] else f"id {r['user_id']}",
+    return {"top": [{"name": f"@{r['username']}" if r["username"] else f"ID {display_id(r['user_id'])}",
                      "balance": r["balance"], "me": r["user_id"] == uid} for r in rows]}
 
 
@@ -913,7 +956,8 @@ async def need_target(body: dict) -> int:
 
 
 def profile_dict(t: int, info) -> dict:
-    return {"id": t, "username": info["username"], "balance": info["balance"], "spent": info["spent"],
+    return {"id": t, "display_id": display_id(t), "username": info["username"], "balance": info["balance"],
+            "spent": info["spent"],
             "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None,
             "banned": bool(info["is_banned"]),
             "until": info["ban_until"].strftime("%d.%m %H:%M") if info["ban_until"] else None,
@@ -1038,8 +1082,6 @@ async def adm_promo_delete(uid: int, body: dict):
 
 async def adm_grant(uid: int, body: dict):
     t = await need_target(body)
-    if t < 0:
-        raise ApiError("need_tg")
     async with db_pool.acquire() as c:
         await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", t)
     admin_cache.add(t)
@@ -1053,6 +1095,13 @@ async def adm_revoke(uid: int, body: dict):
     async with db_pool.acquire() as c:
         await c.execute("DELETE FROM admins WHERE user_id=$1", t)
     admin_cache.discard(t)
+    return {"ok": True}
+
+
+async def adm_wipe(uid: int, body: dict):
+    if body.get("confirm") != "WIPE":
+        raise ApiError("bad_request")
+    await wipe_all()
     return {"ok": True}
 
 
@@ -1087,7 +1136,7 @@ def build_web_app() -> web.Application:
                      ("unban", adm_unban), ("broadcast", adm_broadcast),
                      ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
                      ("promo_delete", adm_promo_delete), ("grant", adm_grant),
-                     ("revoke", adm_revoke)):
+                     ("revoke", adm_revoke), ("wipe", adm_wipe)):
         app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
@@ -1100,11 +1149,25 @@ async def start_web_server():
     log.info(f"Web server started on port {port}")
 
 
+async def keepalive():
+    """Не даём бесплатному хостингу усыпить сервис — главная причина «лагов» после простоя."""
+    if not WEBAPP_URL:
+        return
+    while True:
+        await asyncio.sleep(240)
+        try:
+            async with aiohttp.ClientSession() as s:
+                await s.get(WEBAPP_URL + "/healthcheck", timeout=aiohttp.ClientTimeout(total=10))
+        except Exception:
+            pass
+
+
 async def main():
     await start_web_server()
     log.info("Подключение к БД...")
     await init_db()
     log.info("Бот запущен!")
+    spawn(keepalive())
     if WEBAPP_URL:
         try:
             await bot.set_chat_menu_button(
