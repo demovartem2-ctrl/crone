@@ -23,10 +23,7 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError,
                                 TelegramRetryAfter)
-from aiogram.filters import Command, Filter
-from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State, StatesGroup
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.filters import Command
 from aiogram.types import InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
@@ -34,42 +31,45 @@ from aiohttp import web
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bot")
 
-# ======================= НАСТРОЙКИ (всё через переменные окружения) =======================
+# ======================= НАСТРОЙКИ =======================
 TOKEN = os.environ.get("TOKEN", "").strip()
 if not TOKEN:
     raise RuntimeError("Не задана переменная окружения TOKEN")
-API_BASE = os.environ.get("API_BASE", "").strip()          # пусто = обычный api.telegram.org
+API_BASE = os.environ.get("API_BASE", "").strip()
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip().rstrip("/")
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "index.html"
+ADMIN_FILE = BASE_DIR / "admin.html"
 SCHEMA_FILE = BASE_DIR / "schema.sql"
 INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
 ADMIN_USERNAME = "sardelka"
-DEFAULT_ADMINS = {1780243634}
+# админы: этот ID + всё, что указано в переменной ADMIN_IDS (через запятую)
+DEFAULT_ADMINS = {1780243634} | {int(x) for x in re.findall(r"\d+", os.environ.get("ADMIN_IDS", ""))}
 
 START_BALANCE = 1000
 MIN_BET = 10
 MAX_AMOUNT = 10 ** 12
 BET_PRESETS = (10, 50, 100, 500)
 
-DAILY_COOLDOWN = 20 * 3600     # раз в 20 часов
-DAILY_RESET = 48 * 3600        # если пропустил больше — серия сбрасывается
+DAILY_COOLDOWN = 20 * 3600
+DAILY_RESET = 48 * 3600
 DAILY_BASE, DAILY_STEP = 100, 50
 
-# mult_pm — множитель в промилле (1900 = x1.9)
 INSTANT = {
     "basket": dict(title="🏀 Баскетбол", chance=0.50, mult_pm=1900),
     "football": dict(title="⚽ Футбол", chance=0.50, mult_pm=1900),
-    "upsafe": dict(title="📈 Апгрейдер · Надёжный", chance=0.80, mult_pm=1200),
-    "uprisk": dict(title="📈 Апгрейдер · Смелый", chance=0.75, mult_pm=1300),
     "dice": dict(title="🎲 Кости", chance=0.30, mult_pm=3100),
 }
 
+# Апгрейдер: шанс в сотых долях процента (1 = 0.01%, 7500 = 75%), RTP 97%
+UP_MIN_BP, UP_MAX_BP, UP_RTP = 1, 7500, 9700
+
 MINES_LEVELS = (1, 3, 5, 10, 24)
-MINES_EDGE = 0.97
+MINES_BUFF = float(os.environ.get("MINES_BUFF", "10") or 10)   # бонус к иксам в процентах
+MINES_EDGE = 0.97 * (1 + MINES_BUFF / 100)
 
 rng = random.SystemRandom()
 db_pool: asyncpg.Pool = None
@@ -114,6 +114,17 @@ def spawn(coro):
     t.add_done_callback(bg_tasks.discard)
 
 
+# ======================= КЭШИ (скорость) =======================
+admin_cache: set = set(DEFAULT_ADMINS)
+status_cache: dict = {}      # uid -> (ts, is_banned, ban_until)
+STATUS_TTL = 30
+_total = [0.0, 0]
+
+
+def is_admin(uid: int) -> bool:
+    return uid in admin_cache
+
+
 # ======================= БАЗА ДАННЫХ =======================
 async def init_db():
     global db_pool
@@ -122,14 +133,14 @@ async def init_db():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    # statement_cache_size=0 — обязательно для пулера Supabase (pgbouncer)
-    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx,
+    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=2, max_size=10, ssl=ctx,
                                         statement_cache_size=0)
     async with db_pool.acquire() as c:
         if SCHEMA_FILE.exists():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
         for aid in DEFAULT_ADMINS:
             await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", aid)
+        admin_cache.update(r["user_id"] for r in await c.fetch("SELECT user_id FROM admins"))
 
 
 async def wipe_database():
@@ -140,6 +151,10 @@ async def wipe_database():
             await c.execute("ALTER SEQUENCE web_user_seq RESTART")
             for aid in DEFAULT_ADMINS:
                 await c.execute("INSERT INTO admins (user_id) VALUES ($1)", aid)
+    admin_cache.clear()
+    admin_cache.update(DEFAULT_ADMINS)
+    status_cache.clear()
+    _total[0] = 0
 
 
 async def touch_user(uid: int, username: Optional[str]):
@@ -149,6 +164,24 @@ async def touch_user(uid: int, username: Optional[str]):
                ON CONFLICT (user_id) DO UPDATE SET username=EXCLUDED.username
                RETURNING is_banned, ban_until""",
             uid, username, START_BALANCE)
+
+
+async def user_status(uid: int, username: Optional[str]):
+    """(забанен?, до когда). Кэш на 30 сек — не бьём в БД на каждый запрос."""
+    now = time.time()
+    c = status_cache.get(uid)
+    if c and now - c[0] < STATUS_TTL:
+        banned, until = c[1], c[2]
+    else:
+        row = await touch_user(uid, username)
+        banned, until = row["is_banned"], row["ban_until"]
+        if len(status_cache) > 20000:
+            status_cache.clear()
+        status_cache[uid] = (now, banned, until)
+    if banned and until and datetime.now() > until:
+        await set_ban_status(uid, False)
+        banned, until = False, None
+    return banned, until
 
 
 USER_SQL = ("SELECT user_id, username, balance, spent, is_banned, ban_until, registered_at, streak, "
@@ -185,24 +218,22 @@ async def set_ban_status(uid: int, status: bool, minutes: int = 0):
             await c.execute("UPDATE users SET is_banned=TRUE, ban_until=$1 WHERE user_id=$2", until, uid)
         else:
             await c.execute("UPDATE users SET is_banned=FALSE, ban_until=NULL WHERE user_id=$1", uid)
-
-
-async def is_admin_db(uid: int) -> bool:
-    if uid in DEFAULT_ADMINS:
-        return True
-    async with db_pool.acquire() as c:
-        return bool(await c.fetchval("SELECT 1 FROM admins WHERE user_id=$1", uid))
+    status_cache.pop(uid, None)
 
 
 async def get_all_users() -> list:
-    """Только настоящие Telegram-пользователи (id > 0) — им можно слать сообщения."""
     async with db_pool.acquire() as c:
         return [r["user_id"] for r in await c.fetch("SELECT user_id FROM users WHERE user_id>0")]
 
 
 async def get_total_users_count() -> int:
+    now = time.time()
+    if now - _total[0] < 15:
+        return _total[1]
     async with db_pool.acquire() as c:
-        return await c.fetchval("SELECT COUNT(*) FROM users") or 0
+        n = await c.fetchval("SELECT COUNT(*) FROM users") or 0
+    _total[0], _total[1] = now, n
+    return n
 
 
 async def find_user_id(identifier: str) -> Optional[int]:
@@ -242,7 +273,6 @@ def _check_pw(password: str, stored: str) -> bool:
 
 
 async def register_web(login: str, password: str):
-    """Возвращает user_id или строку-ошибку."""
     pw_hash = await asyncio.to_thread(_hash_pw, password)
     try:
         async with db_pool.acquire() as c:
@@ -443,80 +473,31 @@ async def mines_cashout(uid: int):
             return "ok", st, (payout, bal)
 
 
+# ======================= МГНОВЕННЫЕ ИГРЫ / АПГРЕЙДЕР =======================
+async def _settle(uid: int, bet: int, payout: int):
+    async with db_pool.acquire() as c:
+        return await c.fetchval(
+            "UPDATE users SET balance=balance-$1+$2, spent=spent+$1 "
+            "WHERE user_id=$3 AND balance>=$1 RETURNING balance", bet, payout, uid)
+
+
 async def roll_instant(uid: int, key: str, bet: int):
     g = INSTANT[key]
     win = rng.random() < g["chance"]
     payout = bet * g["mult_pm"] // 1000 if win else 0
-    async with db_pool.acquire() as c:
-        bal = await c.fetchval(
-            "UPDATE users SET balance=balance-$1+$2, spent=spent+$1 "
-            "WHERE user_id=$3 AND balance>=$1 RETURNING balance", bet, payout, uid)
-    if bal is None:
-        return None
-    return win, payout, bal
+    bal = await _settle(uid, bet, payout)
+    return None if bal is None else (win, payout, bal)
 
 
-# ======================= СТЕЙТЫ =======================
-class PromoCreate(StatesGroup):
-    name = State()
-    reward = State()
-    limit = State()
+async def roll_upgrade(uid: int, chance_bp: int, bet: int):
+    roll = rng.randrange(10000)          # 0..9999, победа если roll < chance_bp
+    win = roll < chance_bp
+    payout = bet * UP_RTP // chance_bp if win else 0
+    bal = await _settle(uid, bet, payout)
+    return None if bal is None else (win, payout, bal, roll)
 
 
-class AdminAmount(StatesGroup):
-    target_id = State()
-    amount = State()
-
-
-class AdminGiveAll(StatesGroup):
-    amount = State()
-
-
-class AdminTakeAll(StatesGroup):
-    amount = State()
-
-
-class AdminBan(StatesGroup):
-    target_id = State()
-    minutes = State()
-
-
-class AdminUnban(StatesGroup):
-    target_id = State()
-
-
-class AdminViewBalance(StatesGroup):
-    target = State()
-
-
-class AdminViewProfile(StatesGroup):
-    target = State()
-
-
-class GrantAdmin(StatesGroup):
-    target_id = State()
-
-
-class Broadcast(StatesGroup):
-    text = State()
-    confirm = State()
-
-
-# ======================= УТИЛИТЫ ОТПРАВКИ =======================
-async def safe_edit(msg, text: str, kb=None):
-    try:
-        await msg.edit_text(text, reply_markup=kb)
-    except TelegramBadRequest as e:
-        if "message is not modified" in str(e).lower():
-            return
-        try:
-            await msg.answer(text, reply_markup=kb)
-        except Exception as e2:
-            log.warning(f"safe_edit fail: {e2}")
-    except Exception as e:
-        log.warning(f"safe_edit fail: {e}")
-
-
+# ======================= ОТПРАВКА СООБЩЕНИЙ =======================
 async def send_safe(uid: int, text: str, plain: bool = False) -> str:
     if uid <= 0:
         return "blocked"
@@ -532,9 +513,7 @@ async def send_safe(uid: int, text: str, plain: bool = False) -> str:
         except TelegramForbiddenError:
             return "blocked"
         except TelegramBadRequest as e:
-            if "chat not found" in str(e).lower():
-                return "blocked"
-            return "failed"
+            return "blocked" if "chat not found" in str(e).lower() else "failed"
         except Exception:
             return "failed"
     return "failed"
@@ -561,72 +540,41 @@ async def run_broadcast(admin_id: int, text: str, users: list):
                     f"🚫 Заблокировали бота: <b>{blocked}</b>\n⚠️ Ошибок: <b>{failed}</b>")
 
 
-# ======================= КЛАВИАТУРЫ =======================
-def main_menu_kb(is_admin: bool) -> InlineKeyboardMarkup:
+# ======================= БОТ =======================
+def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     rows = []
     if WEBAPP_URL:
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=WEBAPP_URL))
         b.button(text="🌐 Открыть в браузере", url=WEBAPP_URL)
         rows += [1, 1]
+        if is_admin(uid):
+            b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=WEBAPP_URL + "/admin"))
+            rows.append(1)
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
     rows.append(1)
-    if is_admin:
-        b.button(text="💀 Админ панель", callback_data="admin_panel")
-        rows.append(1)
     b.adjust(*rows)
     return b.as_markup()
 
 
-def cancel_kb(target: str = "admin_panel") -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="❌ Отмена", callback_data=target)
-    return b.as_markup()
-
-
-def admin_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for t, c in [("🪄 Выдать", "admin_give"), ("🪓 Отобрать", "admin_take"),
-                 ("🪄 Начислить всем", "admin_give_all"), ("🪓 Отобрать у всех", "admin_take_all"),
-                 ("🔨 Забанить", "admin_ban"), ("🕊️ Разбанить", "admin_unban"),
-                 ("✉️ Рассылка", "admin_broadcast"), ("🎟️ Создать промокод", "admin_create_promo"),
-                 ("👤 Профиль", "admin_check_profile"), ("👁 Баланс", "admin_check_bal"),
-                 ("👥 Всего юзеров", "admin_users_count"), ("👑 Выдать админку", "admin_grant"),
-                 ("💣 Снести БД", "admin_wipe_db"), ("🔙 В меню", "back_to_main")]:
-        b.button(text=t, callback_data=c)
-    b.adjust(2)
-    return b.as_markup()
-
-
-# ======================= MIDDLEWARE / БОТ =======================
 async def access_middleware(handler, event, data):
     user = getattr(event, "from_user", None)
     if user is None or user.is_bot:
         return await handler(event, data)
-
     mark_online(user.id)
-    row = await touch_user(user.id, user.username)
-    if row["is_banned"]:
-        if row["ban_until"] and datetime.now() > row["ban_until"]:
-            await set_ban_status(user.id, False)
-        elif not await is_admin_db(user.id):
-            if isinstance(event, types.CallbackQuery):
-                await event.answer("🚫 Ты забанен!", show_alert=True)
-            else:
-                text = "🚫 <b>Ты забанен!</b>\n"
-                if row["ban_until"]:
-                    mins = int((row["ban_until"] - datetime.now()).total_seconds() // 60) + 1
-                    text += f"Осталось: <b>{mins} мин.</b>\n"
-                text += f"Для разбана напиши: @{ADMIN_USERNAME}"
-                await event.answer(text)
-            return
+    banned, until = await user_status(user.id, user.username)
+    if banned and not is_admin(user.id):
+        if isinstance(event, types.CallbackQuery):
+            await event.answer("🚫 Ты забанен!", show_alert=True)
+        else:
+            text = "🚫 <b>Ты забанен!</b>\n"
+            if until:
+                mins = int((until - datetime.now()).total_seconds() // 60) + 1
+                text += f"Осталось: <b>{mins} мин.</b>\n"
+            text += f"Для разбана напиши: @{ADMIN_USERNAME}"
+            await event.answer(text)
+        return
     return await handler(event, data)
-
-
-class IsAdmin(Filter):
-    async def __call__(self, event: types.TelegramObject) -> bool:
-        u = getattr(event, "from_user", None)
-        return bool(u) and await is_admin_db(u.id)
 
 
 _props = DefaultBotProperties(parse_mode=ParseMode.HTML)
@@ -634,15 +582,10 @@ if API_BASE:
     bot = Bot(token=TOKEN, session=AiohttpSession(api=TelegramAPIServer.from_base(API_BASE)), default=_props)
 else:
     bot = Bot(token=TOKEN, default=_props)
-dp = Dispatcher(storage=MemoryStorage())
+dp = Dispatcher()
 dp.message.outer_middleware(access_middleware)
 dp.callback_query.outer_middleware(access_middleware)
-
 router = Router()
-admin_router = Router()
-fallback_router = Router()
-admin_router.message.filter(IsAdmin())
-admin_router.callback_query.filter(IsAdmin())
 
 
 async def menu_text(uid: int) -> str:
@@ -653,354 +596,28 @@ async def menu_text(uid: int) -> str:
 
 
 @router.message(Command("start", "menu"))
-async def cmd_start(message: types.Message, state: FSMContext):
-    await state.clear()
+async def cmd_start(message: types.Message):
     uid = message.from_user.id
-    await message.answer(
-        f"👋 Привет, {esc(message.from_user.first_name)}!\n\n{await menu_text(uid)}",
-        reply_markup=main_menu_kb(await is_admin_db(uid)))
+    await message.answer(f"👋 Привет, {esc(message.from_user.first_name)}!\n\n{await menu_text(uid)}",
+                         reply_markup=main_menu_kb(uid))
 
 
-@router.callback_query(F.data == "back_to_main")
-async def back_to_main(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    uid = cb.from_user.id
-    await safe_edit(cb.message, await menu_text(uid), main_menu_kb(await is_admin_db(uid)))
-    await cb.answer()
+@router.message(Command("id"))
+async def cmd_id(message: types.Message):
+    await message.answer(f"🆔 Твой ID: <code>{message.from_user.id}</code>")
 
 
-# ======================= АДМИН ПАНЕЛЬ =======================
-@admin_router.callback_query(F.data == "admin_panel")
-async def admin_panel(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await safe_edit(cb.message, "💀 <b>Админ панель</b>", admin_kb())
-    await cb.answer()
+@router.callback_query()
+async def stale_callback(cb: types.CallbackQuery):
+    await cb.answer("Эта кнопка больше недоступна. Нажми /start", show_alert=True)
 
 
-@admin_router.callback_query(F.data == "admin_users_count")
-async def admin_users_count(cb: types.CallbackQuery):
-    await safe_edit(cb.message,
-                    f"👥 <b>Статистика</b>\n\nВсего пользователей: <b>{await get_total_users_count()}</b>\n"
-                    f"🟢 Онлайн сейчас: <b>{online_count()}</b>", admin_kb())
-    await cb.answer()
-
-
-@admin_router.callback_query(F.data.in_({"admin_give", "admin_take"}))
-async def admin_give_take(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.update_data(action=cb.data)
-    await state.set_state(AdminAmount.target_id)
-    await safe_edit(cb.message, "🪄 Кому выдать (ID/username):" if cb.data == "admin_give"
-                    else "🪓 У кого отобрать (ID/username):", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminAmount.target_id, F.text)
-async def admin_target_input(message: types.Message, state: FSMContext):
-    t = await find_user_id(message.text)
-    if not t:
-        return await message.answer("❌ Не найден в базе. Попробуй ещё раз.", reply_markup=cancel_kb())
-    await state.update_data(target=t)
-    await state.set_state(AdminAmount.amount)
-    await message.answer("Сколько крон?", reply_markup=cancel_kb())
-
-
-@admin_router.message(AdminAmount.amount, F.text)
-async def admin_amount_input(message: types.Message, state: FSMContext):
-    a = parse_amount(message.text)
-    if a is None:
-        return await message.answer("❌ Введи целое число больше 0.", reply_markup=cancel_kb())
-    d = await state.get_data()
-    await state.clear()
-    sign = 1 if d.get("action") == "admin_give" else -1
-    res = await admin_adjust(d["target"], sign * a)
-    if res is None:
-        return await message.answer("❌ Пользователь не найден.", reply_markup=admin_kb())
-    new, actual = res
-    await message.answer(f"✅ Готово. Изменение: <b>{actual:+d}</b> 🪙\nБаланс: <b>{fmt(new)}</b>",
-                         reply_markup=admin_kb())
-    if actual > 0:
-        await send_safe(d["target"], f"🎁 Твой баланс пополнен на {fmt(actual)} 🪙.")
-    elif actual < 0:
-        await send_safe(d["target"], f"🪓 С твоего баланса списано {fmt(-actual)} 🪙.")
-
-
-@admin_router.callback_query(F.data == "admin_give_all")
-async def admin_give_all(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(AdminGiveAll.amount)
-    await safe_edit(cb.message, "🪄 Сколько начислить ВСЕМ?", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminGiveAll.amount, F.text)
-async def admin_give_all_input(message: types.Message, state: FSMContext):
-    a = parse_amount(message.text)
-    if a is None:
-        return await message.answer("❌ Введи целое число больше 0.", reply_markup=cancel_kb())
-    await state.clear()
-    async with db_pool.acquire() as c:
-        await c.execute("UPDATE users SET balance=balance+$1", a)
-    users = await get_all_users()
-    await message.answer(f"✅ Начислено по {fmt(a)} 🪙 всем ({await get_total_users_count()} игроков).",
-                         reply_markup=admin_kb())
-    spawn(mass_send(users, f"🎁 Дар! +{fmt(a)} 🪙"))
-
-
-@admin_router.callback_query(F.data == "admin_take_all")
-async def admin_take_all(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(AdminTakeAll.amount)
-    await safe_edit(cb.message, "🪓 Сколько отобрать У ВСЕХ?", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminTakeAll.amount, F.text)
-async def admin_take_all_input(message: types.Message, state: FSMContext):
-    a = parse_amount(message.text)
-    if a is None:
-        return await message.answer("❌ Введи целое число больше 0.", reply_markup=cancel_kb())
-    await state.clear()
-    async with db_pool.acquire() as c:
-        await c.execute("UPDATE users SET balance=GREATEST(0, balance-$1)", a)
-    users = await get_all_users()
-    await message.answer(f"✅ Списано до {fmt(a)} 🪙 у всех.", reply_markup=admin_kb())
-    spawn(mass_send(users, f"🪓 Администрация списала с баланса до {fmt(a)} 🪙"))
-
-
-@admin_router.callback_query(F.data == "admin_ban")
-async def admin_ban_start(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(AdminBan.target_id)
-    await safe_edit(cb.message, "🔨 Кого забанить? (ID/username):", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminBan.target_id, F.text)
-async def admin_ban_target(message: types.Message, state: FSMContext):
-    t = await find_user_id(message.text)
-    if not t:
-        return await message.answer("❌ Не найден в базе.", reply_markup=cancel_kb())
-    if await is_admin_db(t):
-        return await message.answer("❌ Нельзя забанить админа!", reply_markup=cancel_kb())
-    await state.update_data(target=t)
-    await state.set_state(AdminBan.minutes)
-    await message.answer("На сколько минут? (<code>0</code> — навсегда)", reply_markup=cancel_kb())
-
-
-@admin_router.message(AdminBan.minutes, F.text)
-async def admin_ban_minutes(message: types.Message, state: FSMContext):
-    t = message.text.strip()
-    if not (t.isascii() and t.isdigit()) or int(t) > 10 ** 7:
-        return await message.answer("❌ Введи целое число (0 — навсегда).", reply_markup=cancel_kb())
-    mins = int(t)
-    target = (await state.get_data()).get("target")
-    await state.clear()
-    await set_ban_status(target, True, mins)
-    time_str = "навсегда" if mins == 0 else f"на {mins} мин."
-    await message.answer(f"✅ Пользователь <code>{target}</code> забанен {time_str}.", reply_markup=admin_kb())
-    await send_safe(target, f"🚫 Ты забанен {time_str}! Для разбана напиши @{ADMIN_USERNAME}")
-
-
-@admin_router.callback_query(F.data == "admin_unban")
-async def admin_unban_start(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(AdminUnban.target_id)
-    await safe_edit(cb.message, "🕊️ Кого разбанить? (ID/username):", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminUnban.target_id, F.text)
-async def admin_unban_input(message: types.Message, state: FSMContext):
-    t = await find_user_id(message.text)
-    if not t:
-        return await message.answer("❌ Не найден в базе.", reply_markup=cancel_kb())
-    await state.clear()
-    await set_ban_status(t, False)
-    await message.answer(f"✅ Пользователь <code>{t}</code> разбанен.", reply_markup=admin_kb())
-    await send_safe(t, "🕊️ Ты разбанен! Добро пожаловать обратно.")
-
-
-@admin_router.callback_query(F.data == "admin_broadcast")
-async def admin_broadcast_start(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(Broadcast.text)
-    await safe_edit(cb.message, "✉️ <b>Рассылка</b>\n\nОтправь текст сообщения:", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(Broadcast.text, F.text)
-async def admin_broadcast_text(message: types.Message, state: FSMContext):
-    await state.update_data(bc_text=message.text)
-    await state.set_state(Broadcast.confirm)
-    b = InlineKeyboardBuilder()
-    b.button(text="✅ Отправить всем", callback_data="broadcast_confirm_yes")
-    b.button(text="❌ Отмена", callback_data="admin_panel")
-    b.adjust(1)
-    await message.answer("📝 <b>Предпросмотр:</b>")
-    await message.answer(message.text, parse_mode=None)
-    await message.answer("Отправить всем?", reply_markup=b.as_markup())
-
-
-@admin_router.callback_query(Broadcast.confirm, F.data == "broadcast_confirm_yes")
-async def admin_broadcast_confirm(cb: types.CallbackQuery, state: FSMContext):
-    text = (await state.get_data()).get("bc_text")
-    await state.clear()
-    if not text:
-        return await cb.answer("Текст потерян.", show_alert=True)
-    users = await get_all_users()
-    await safe_edit(cb.message, f"🚀 Рассылка запущена на {len(users)} пользователей…", admin_kb())
-    await cb.answer()
-    spawn(run_broadcast(cb.from_user.id, text, users))
-
-
-@admin_router.callback_query(F.data == "admin_create_promo")
-async def admin_create_promo_start(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(PromoCreate.name)
-    await safe_edit(cb.message, "🎟️ Введи название промокода (без пробелов, до 32 символов):", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(PromoCreate.name, F.text)
-async def promo_name(message: types.Message, state: FSMContext):
-    name = message.text.strip().upper()
-    if not name or len(name) > 32 or any(ch.isspace() for ch in name):
-        return await message.answer("❌ Без пробелов, до 32 символов.", reply_markup=cancel_kb())
-    await state.update_data(promo_name=name)
-    await state.set_state(PromoCreate.reward)
-    await message.answer("Сколько крон будет давать промокод?", reply_markup=cancel_kb())
-
-
-@admin_router.message(PromoCreate.reward, F.text)
-async def promo_reward(message: types.Message, state: FSMContext):
-    r = parse_amount(message.text)
-    if r is None:
-        return await message.answer("❌ Введи целое число больше 0.", reply_markup=cancel_kb())
-    await state.update_data(promo_reward=r)
-    await state.set_state(PromoCreate.limit)
-    await message.answer("Сколько раз можно использовать?", reply_markup=cancel_kb())
-
-
-@admin_router.message(PromoCreate.limit, F.text)
-async def promo_limit(message: types.Message, state: FSMContext):
-    limit = parse_amount(message.text)
-    if limit is None or limit > 10 ** 9:
-        return await message.answer("❌ Введи целое число больше 0.", reply_markup=cancel_kb())
-    data = await state.get_data()
-    await state.clear()
-    name, reward = data["promo_name"], data["promo_reward"]
-    async with db_pool.acquire() as c:
-        res = await c.execute(
-            "INSERT INTO promocodes (code, reward, limit_uses) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
-            name, reward, limit)
-    if res.endswith(" 0"):
-        return await message.answer(f"❌ Промокод <code>{esc(name)}</code> уже существует!", reply_markup=admin_kb())
-    await message.answer(f"✅ Промокод <code>{esc(name)}</code> создан!\n+{fmt(reward)} 🪙\nЛимит: {limit}",
-                         reply_markup=admin_kb())
-
-
-@admin_router.callback_query(F.data == "admin_check_bal")
-async def admin_check_bal(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(AdminViewBalance.target)
-    await safe_edit(cb.message, "👁 Введи ID/username:", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminViewBalance.target, F.text)
-async def admin_check_bal_input(message: types.Message, state: FSMContext):
-    t = await find_user_id(message.text)
-    if not t:
-        return await message.answer("❌ Не найден в базе.", reply_markup=cancel_kb())
-    await state.clear()
-    await message.answer(f"👁 Баланс <code>{t}</code>: <b>{fmt(await get_balance(t))}</b> 🪙", reply_markup=admin_kb())
-
-
-@admin_router.callback_query(F.data == "admin_check_profile")
-async def admin_check_profile_start(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(AdminViewProfile.target)
-    await safe_edit(cb.message, "👤 Введи ID или @username:", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(AdminViewProfile.target, F.text)
-async def admin_check_profile_input(message: types.Message, state: FSMContext):
-    t = await find_user_id(message.text)
-    if not t:
-        return await message.answer("❌ Не найден в базе.", reply_markup=cancel_kb())
-    await state.clear()
-    info = await get_user_info(t)
-    status = "🚫 Забанен" if info["is_banned"] else "✅ Активен"
-    reg = info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else "—"
-    uname = f"@{esc(info['username'])}" if info["username"] else "без username"
-    kind = "Telegram" if t > 0 else "Веб-аккаунт"
-    await message.answer(
-        f"📊 <b>Профиль игрока</b>\n\n👤 {uname} ({kind})\n🆔 <code>{t}</code>\n📅 Регистрация: {reg}\n\n"
-        f"🪙 Баланс: <b>{fmt(info['balance'])}</b>\n🎲 Поставлено всего: <b>{fmt(info['spent'])}</b>\n"
-        f"🚦 Статус: {status}", reply_markup=admin_kb())
-
-
-@admin_router.callback_query(F.data == "admin_grant")
-async def admin_grant(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(GrantAdmin.target_id)
-    await safe_edit(cb.message, "👑 ID/username нового админа:", cancel_kb())
-    await cb.answer()
-
-
-@admin_router.message(GrantAdmin.target_id, F.text)
-async def admin_grant_input(message: types.Message, state: FSMContext):
-    t = await find_user_id(message.text)
-    if not t or t < 0:
-        return await message.answer("❌ Не найден (нужен Telegram-пользователь, запускавший бота).",
-                                    reply_markup=cancel_kb())
-    await state.clear()
-    async with db_pool.acquire() as c:
-        await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", t)
-    await message.answer(f"✅ <code>{t}</code> теперь админ!", reply_markup=admin_kb())
-
-
-@admin_router.callback_query(F.data == "admin_wipe_db")
-async def admin_wipe_db(cb: types.CallbackQuery):
-    b = InlineKeyboardBuilder()
-    b.button(text="⚠️ ДА, СНЕСТИ ВСЁ", callback_data="admin_wipe_db_confirm")
-    b.button(text="❌ Отмена", callback_data="admin_panel")
-    b.adjust(1)
-    await safe_edit(cb.message, "💣 <b>ВНИМАНИЕ!</b>\n\nВсе данные (игроки, балансы, промокоды, веб-аккаунты) "
-                                "будут удалены. Ты уверен?", b.as_markup())
-    await cb.answer()
-
-
-@admin_router.callback_query(F.data == "admin_wipe_db_confirm")
-async def admin_wipe_db_confirm(cb: types.CallbackQuery):
-    try:
-        await wipe_database()
-        await safe_edit(cb.message, "✅ <b>БАЗА СНЕСЕНА!</b>", admin_kb())
-    except Exception as e:
-        log.error(f"Wipe: {e}")
-        await safe_edit(cb.message, f"❌ Ошибка: {esc(e)}", admin_kb())
-    await cb.answer()
-
-
-# ======================= ЗАПАСНЫЕ ХЕНДЛЕРЫ =======================
-@fallback_router.callback_query()
-async def stale_callback(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    uid = cb.from_user.id
-    await safe_edit(cb.message, await menu_text(uid), main_menu_kb(await is_admin_db(uid)))
-    await cb.answer("Эта кнопка больше недоступна.", show_alert=True)
-
-
-@fallback_router.message(F.chat.type == "private")
+@router.message(F.chat.type == "private")
 async def any_message(message: types.Message):
     await message.answer("Открой меню: /start")
 
 
 dp.include_router(router)
-dp.include_router(admin_router)
-dp.include_router(fallback_router)
 
 
 # ======================= WEB API =======================
@@ -1036,7 +653,6 @@ def validate_init_data(init_data: str) -> Optional[dict]:
 
 
 async def authenticate(request: web.Request):
-    """Возвращает (uid, username) или None. Telegram initData ИЛИ веб-токен."""
     init = request.headers.get("X-Init-Data", "")
     if init:
         u = validate_init_data(init)
@@ -1056,7 +672,7 @@ async def read_json(request: web.Request) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def api_route(fn):
+def api_route(fn, admin: bool = False):
     async def wrapper(request: web.Request):
         try:
             auth = await authenticate(request)
@@ -1065,12 +681,11 @@ def api_route(fn):
             uid, uname = auth
             mark_online(uid)
             body = await read_json(request)
-            row = await touch_user(uid, uname)
-            if row["is_banned"]:
-                if row["ban_until"] and datetime.now() > row["ban_until"]:
-                    await set_ban_status(uid, False)
-                elif not await is_admin_db(uid):
-                    return web.json_response({"error": "banned"}, status=403)
+            banned, _ = await user_status(uid, uname)
+            if banned and not is_admin(uid):
+                return web.json_response({"error": "banned"}, status=403)
+            if admin and not is_admin(uid):
+                return web.json_response({"error": "forbidden"}, status=403)
             data = await fn(uid, body)
         except ApiError as e:
             return web.json_response({"error": e.code}, status=400)
@@ -1156,6 +771,8 @@ def public_config() -> dict:
         "min_bet": MIN_BET,
         "presets": list(BET_PRESETS),
         "mines_levels": list(MINES_LEVELS),
+        "mines_buff": MINES_BUFF,
+        "upgrader": {"min_bp": UP_MIN_BP, "max_bp": UP_MAX_BP, "rtp": UP_RTP},
         "games": {k: {"title": g["title"], "chance": g["chance"], "mult": g["mult_pm"] / 1000}
                   for k, g in INSTANT.items()},
     }
@@ -1176,8 +793,7 @@ def read_bet(body: dict) -> int:
 
 
 async def api_me(uid: int, body: dict):
-    info = await get_user_info(uid)
-    g = await fetch_mines(uid)
+    info, g, total = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count())
     return {
         "user": {"id": uid, "username": info["username"], "balance": info["balance"],
                  "spent": info["spent"],
@@ -1185,14 +801,15 @@ async def api_me(uid: int, body: dict):
         "config": public_config(),
         "mines": mines_view(g) if g else None,
         "daily": daily_view(info),
+        "is_admin": is_admin(uid),
         "online": online_count(),
-        "total": await get_total_users_count(),
+        "total": total,
     }
 
 
 async def api_ping(uid: int, body: dict):
-    return {"online": online_count(), "total": await get_total_users_count(),
-            "balance": await get_balance(uid)}
+    bal, total = await asyncio.gather(get_balance(uid), get_total_users_count())
+    return {"online": online_count(), "total": total, "balance": bal}
 
 
 async def api_daily(uid: int, body: dict):
@@ -1215,6 +832,21 @@ async def api_instant(uid: int, body: dict):
         raise ApiError("funds")
     win, payout, bal = roll
     return {"win": win, "bet": bet, "payout": payout, "balance": bal}
+
+
+async def api_upgrade(uid: int, body: dict):
+    try:
+        bp = int(body.get("chance_bp"))
+    except (TypeError, ValueError):
+        raise ApiError("bad_request")
+    if not UP_MIN_BP <= bp <= UP_MAX_BP:
+        raise ApiError("bad_request")
+    bet = read_bet(body)
+    res = await roll_upgrade(uid, bp, bet)
+    if res is None:
+        raise ApiError("funds")
+    win, payout, bal, roll = res
+    return {"win": win, "bet": bet, "payout": payout, "balance": bal, "roll": roll, "bp": bp}
 
 
 async def api_mines_state(uid: int, body: dict):
@@ -1286,28 +918,198 @@ async def api_promo(uid: int, body: dict):
     return {"status": status, "reward": reward, "balance": bal}
 
 
+# ======================= АДМИН API =======================
+async def need_target(body: dict) -> int:
+    t = await find_user_id(str(body.get("target", "")))
+    if t is None:
+        raise ApiError("not_found")
+    return t
+
+
+def profile_dict(t: int, info) -> dict:
+    return {"id": t, "username": info["username"], "balance": info["balance"], "spent": info["spent"],
+            "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None,
+            "banned": bool(info["is_banned"]),
+            "until": info["ban_until"].strftime("%d.%m %H:%M") if info["ban_until"] else None,
+            "kind": "tg" if t > 0 else "web", "admin": is_admin(t)}
+
+
+async def adm_stats(uid: int, body: dict):
+    async with db_pool.acquire() as c:
+        r = await c.fetchrow(
+            "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE user_id>0) AS tg, "
+            "COUNT(*) FILTER (WHERE user_id<0) AS web, COUNT(*) FILTER (WHERE is_banned) AS banned, "
+            "COALESCE(SUM(balance),0)::bigint AS money FROM users")
+    return {**dict(r), "online": online_count()}
+
+
+async def adm_find(uid: int, body: dict):
+    t = await need_target(body)
+    return profile_dict(t, await get_user_info(t))
+
+
+async def adm_adjust(uid: int, body: dict):
+    t = await need_target(body)
+    a = parse_amount(str(body.get("amount", "")))
+    act = body.get("action")
+    if a is None:
+        raise ApiError("bad_amount")
+    if act not in ("give", "take"):
+        raise ApiError("bad_request")
+    res = await admin_adjust(t, a if act == "give" else -a)
+    if res is None:
+        raise ApiError("not_found")
+    new, actual = res
+    if actual > 0:
+        spawn(send_safe(t, f"🎁 Твой баланс пополнен на {fmt(actual)} 🪙."))
+    elif actual < 0:
+        spawn(send_safe(t, f"🪓 С твоего баланса списано {fmt(-actual)} 🪙."))
+    return {"balance": new, "delta": actual}
+
+
+async def adm_giveall(uid: int, body: dict):
+    a = parse_amount(str(body.get("amount", "")))
+    if a is None:
+        raise ApiError("bad_amount")
+    async with db_pool.acquire() as c:
+        await c.execute("UPDATE users SET balance=balance+$1", a)
+    spawn(mass_send(await get_all_users(), f"🎁 Дар! +{fmt(a)} 🪙"))
+    return {"players": await get_total_users_count()}
+
+
+async def adm_takeall(uid: int, body: dict):
+    a = parse_amount(str(body.get("amount", "")))
+    if a is None:
+        raise ApiError("bad_amount")
+    async with db_pool.acquire() as c:
+        await c.execute("UPDATE users SET balance=GREATEST(0, balance-$1)", a)
+    spawn(mass_send(await get_all_users(), f"🪓 Администрация списала с баланса до {fmt(a)} 🪙"))
+    return {"players": await get_total_users_count()}
+
+
+async def adm_ban(uid: int, body: dict):
+    t = await need_target(body)
+    if is_admin(t):
+        raise ApiError("is_admin")
+    raw = str(body.get("minutes", "0")).strip() or "0"
+    if not (raw.isascii() and raw.isdigit()) or int(raw) > 10 ** 7:
+        raise ApiError("bad_request")
+    mins = int(raw)
+    await set_ban_status(t, True, mins)
+    ts = "навсегда" if mins == 0 else f"на {mins} мин."
+    spawn(send_safe(t, f"🚫 Ты забанен {ts}! Для разбана напиши @{ADMIN_USERNAME}"))
+    return {"ok": True}
+
+
+async def adm_unban(uid: int, body: dict):
+    t = await need_target(body)
+    await set_ban_status(t, False)
+    spawn(send_safe(t, "🕊️ Ты разбанен! Добро пожаловать обратно."))
+    return {"ok": True}
+
+
+async def adm_broadcast(uid: int, body: dict):
+    text = str(body.get("text", "")).strip()
+    if not text or len(text) > 4000:
+        raise ApiError("bad_request")
+    users = await get_all_users()
+    spawn(run_broadcast(uid, text, users))
+    return {"count": len(users)}
+
+
+async def adm_promo_create(uid: int, body: dict):
+    name = str(body.get("name", "")).strip().upper()
+    if not name or len(name) > 32 or any(ch.isspace() for ch in name):
+        raise ApiError("bad_name")
+    reward = parse_amount(str(body.get("reward", "")))
+    limit = parse_amount(str(body.get("limit", "")))
+    if reward is None or limit is None or limit > 10 ** 9:
+        raise ApiError("bad_amount")
+    async with db_pool.acquire() as c:
+        res = await c.execute(
+            "INSERT INTO promocodes (code, reward, limit_uses) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+            name, reward, limit)
+    if res.endswith(" 0"):
+        raise ApiError("exists")
+    return {"ok": True}
+
+
+async def adm_promo_list(uid: int, body: dict):
+    async with db_pool.acquire() as c:
+        rows = await c.fetch("SELECT code, reward, limit_uses, current_uses FROM promocodes ORDER BY code LIMIT 50")
+    return {"promos": [{"code": r["code"], "reward": r["reward"], "limit": r["limit_uses"],
+                        "used": r["current_uses"]} for r in rows]}
+
+
+async def adm_promo_delete(uid: int, body: dict):
+    code = str(body.get("code", "")).strip().upper()
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            await c.execute("DELETE FROM promocodes WHERE code=$1", code)
+            await c.execute("DELETE FROM user_promo_uses WHERE code=$1", code)
+    return {"ok": True}
+
+
+async def adm_grant(uid: int, body: dict):
+    t = await need_target(body)
+    if t < 0:
+        raise ApiError("need_tg")
+    async with db_pool.acquire() as c:
+        await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", t)
+    admin_cache.add(t)
+    return {"ok": True}
+
+
+async def adm_revoke(uid: int, body: dict):
+    t = await need_target(body)
+    if t in DEFAULT_ADMINS:
+        raise ApiError("protected")
+    async with db_pool.acquire() as c:
+        await c.execute("DELETE FROM admins WHERE user_id=$1", t)
+    admin_cache.discard(t)
+    return {"ok": True}
+
+
+async def adm_wipe(uid: int, body: dict):
+    if body.get("confirm") != "WIPE":
+        raise ApiError("bad_request")
+    await wipe_database()
+    return {"ok": True}
+
+
+# ======================= СТРАНИЦЫ / СЕРВЕР =======================
 async def healthcheck(request):
     return web.Response(text="OK")
 
 
-async def index_page(request: web.Request):
-    if INDEX_FILE.exists():
-        return web.FileResponse(INDEX_FILE, headers={"Cache-Control": "no-cache"})
-    return web.Response(text="OK")
+def _page(path: Path):
+    async def handler(request: web.Request):
+        if path.exists():
+            return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+        return web.Response(text="OK")
+    return handler
 
 
 def build_web_app() -> web.Application:
     app = web.Application()
-    app.router.add_get("/", index_page)
-    app.router.add_get("/healthcheck", healthcheck) 
+    app.router.add_get("/", _page(INDEX_FILE))
+    app.router.add_get("/admin", _page(ADMIN_FILE))
+    app.router.add_get("/healthcheck", healthcheck)
     app.router.add_post("/api/auth/register", auth_register)
     app.router.add_post("/api/auth/login", auth_login)
     app.router.add_post("/api/auth/logout", auth_logout)
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
-                     ("mines/state", api_mines_state), ("mines/start", api_mines_start),
-                     ("mines/open", api_mines_open), ("mines/cashout", api_mines_cashout),
-                     ("top", api_top), ("promo", api_promo)):
+                     ("upgrade", api_upgrade), ("mines/state", api_mines_state),
+                     ("mines/start", api_mines_start), ("mines/open", api_mines_open),
+                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
         app.router.add_post(f"/api/{name}", api_route(fn))
+    for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
+                     ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
+                     ("unban", adm_unban), ("broadcast", adm_broadcast),
+                     ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
+                     ("promo_delete", adm_promo_delete), ("grant", adm_grant),
+                     ("revoke", adm_revoke), ("wipe", adm_wipe)):
+        app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
 
@@ -1319,11 +1121,10 @@ async def start_web_server():
     log.info(f"Web server started on port {port}")
 
 
-# ======================= MAIN =======================
 async def main():
+    await start_web_server()
     log.info("Подключение к БД...")
     await init_db()
-    await start_web_server()
     log.info("Бот запущен!")
     if WEBAPP_URL:
         try:
