@@ -33,12 +33,22 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bot")
 
 # ======================= НАСТРОЙКИ =======================
-TOKEN = os.environ.get("TOKEN", "").strip()
+# ---- Впиши значения сюда (между кавычками) ИЛИ задай переменными на Render. Если здесь пусто — берётся с Render.
+BOT_TOKEN = ""        # токен из @BotFather, например "123456:AAH..."
+DB_URL = ""           # строка подключения из Supabase (URI)
+WEBAPP = ""           # адрес сервиса, например "https://crone.onrender.com"
+
+
+def _clean(v: str) -> str:
+    return (v or "").strip().strip('"').strip("'").strip()
+
+
+TOKEN = _clean(os.environ.get("TOKEN", "") or BOT_TOKEN)
 if not TOKEN:
-    raise RuntimeError("Не задана переменная окружения TOKEN")
-API_BASE = os.environ.get("API_BASE", "").strip()
-DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip().rstrip("/")
+    raise RuntimeError("Не задан токен: впиши его в BOT_TOKEN в main.py или в переменную TOKEN на Render")
+API_BASE = _clean(os.environ.get("API_BASE", ""))
+DATABASE_URL = _clean(os.environ.get("DATABASE_URL", "") or DB_URL)
+WEBAPP_URL = _clean(os.environ.get("WEBAPP_URL", "") or WEBAPP).rstrip("/")
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "index.html"
 ADMIN_FILE = BASE_DIR / "admin.html"
