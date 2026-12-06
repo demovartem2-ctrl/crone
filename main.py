@@ -34,9 +34,10 @@ log = logging.getLogger("bot")
 
 # ======================= НАСТРОЙКИ =======================
 # ---- Впиши значения сюда (между кавычками) ИЛИ задай переменными на Render. Если здесь пусто — берётся с Render.
-BOT_TOKEN = ""        # токен из @BotFather, например "123456:AAH..."
+BOT_TOKEN = "269:c2SH4Sd8u2ugAoC03QnPa51c7nuqd4qBFTK"        # токен из @BotFather, например "123456:AAH..."
 DB_URL = ""           # строка подключения из Supabase (URI)
 WEBAPP = ""           # адрес сервиса, например "https://crone.onrender.com"
+API_SERVER = "https://31.76.29.36:8081"   # свой сервер Bot API (оставь "" для обычного Telegram)
 
 
 def _clean(v: str) -> str:
@@ -46,7 +47,9 @@ def _clean(v: str) -> str:
 TOKEN = _clean(os.environ.get("TOKEN", "") or BOT_TOKEN)
 if not TOKEN:
     raise RuntimeError("Не задан токен: впиши его в BOT_TOKEN в main.py или в переменную TOKEN на Render")
-API_BASE = _clean(os.environ.get("API_BASE", ""))
+API_BASE = _clean(os.environ.get("API_BASE", "") or API_SERVER).rstrip("/")
+if API_BASE.endswith("/bot"):          # aiogram сам добавляет /bot<токен>, лишнее убираем
+    API_BASE = API_BASE[:-4]
 DATABASE_URL = _clean(os.environ.get("DATABASE_URL", "") or DB_URL)
 WEBAPP_URL = _clean(os.environ.get("WEBAPP_URL", "") or WEBAPP).rstrip("/")
 BASE_DIR = Path(__file__).resolve().parent
@@ -618,7 +621,13 @@ async def access_middleware(handler, event, data):
 
 _props = DefaultBotProperties(parse_mode=ParseMode.HTML)
 if API_BASE:
-    bot = Bot(token=TOKEN, session=AiohttpSession(api=TelegramAPIServer.from_base(API_BASE)), default=_props)
+    _sess = AiohttpSession(api=TelegramAPIServer.from_base(API_BASE))
+    if API_BASE.startswith("https://"):
+        try:
+            _sess._connector_init["ssl"] = False   # у сервера по IP обычно самоподписанный сертификат
+        except Exception:
+            pass
+    bot = Bot(token=TOKEN, session=_sess, default=_props)
 else:
     bot = Bot(token=TOKEN, default=_props)
 dp = Dispatcher()
