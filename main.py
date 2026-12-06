@@ -67,9 +67,14 @@ ADMIN_USERNAME = "sardelka"
 ADMIN_USERNAMES = {ADMIN_USERNAME.lower()} | {
     x.lower() for x in re.findall(r"[A-Za-z0-9_]{4,32}", os.environ.get("ADMIN_USERNAMES", ""))}
 ADMIN_BY_USERNAME = os.environ.get("ADMIN_BY_USERNAME", "1") != "0"
-# Админы по ID: Telegram-ID, веб-аккаунт с ID 26 (в базе это -26; настоящего TG-аккаунта с ID 26 не существует),
+# Админы по ID: настоящий ID, который видит БОТ (у тебя это 26), веб-аккаунт 26 (в базе -26),
 # плюс всё из переменной ADMIN_IDS (через запятую, можно с минусом для веб-аккаунтов)
 DEFAULT_ADMINS = {1780243634, 26, -26} | {int(x) for x in re.findall(r"-?\d+", os.environ.get("ADMIN_IDS", ""))}
+
+# Веб-аккаунты (вход по логину в браузере), которые должны работать под нужным ID.
+# Переменная WEB_ALIAS на Render: логин:номер через запятую, например  sardelka:26
+WEB_ALIASES = {m.group(1).lower(): -int(m.group(2))
+               for m in re.finditer(r"([A-Za-z0-9_]{3,20})\s*:\s*(\d{1,12})", os.environ.get("WEB_ALIAS", ""))}
 
 # Одноразовая полная очистка при запуске. Метка хранится в БД: пока она не меняется — очистка повторно не запускается.
 # Хочешь снести всё ещё раз — поменяй строку и перезапусти.
@@ -171,6 +176,94 @@ def display_id(uid: int) -> int:
     return abs(int(uid))
 
 
+# ======================= ЕДИНЫЙ НАСТОЯЩИЙ ID (бот <-> мини-апп) =======================
+# Бот видит человека под одним ID (у тебя 26), а мини-апп может получать из Telegram другой (у тебя 5).
+# Чтобы везде был один настоящий ID, сервер помнит соответствие «ID из мини-аппа -> ID, который видит бот».
+# Оно запоминается само, двумя способами:
+#   1) кнопка из чата с ботом открывает мини-апп с подписанной ссылкой, внутри которой ID, который видит бот;
+#   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один).
+LINK_DAYS = 30
+LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
+alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
+alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
+bot_seen_ts: dict = {}       # uid -> (время, username) последней записи в bot_seen
+
+
+def make_link(uid: int) -> str:
+    exp = int(time.time()) + LINK_DAYS * 86400
+    msg = f"{uid}.{exp}"
+    return msg + "." + hmac.new(LINK_KEY, msg.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def verify_link(v: str) -> Optional[int]:
+    try:
+        uid_s, exp_s, sig = (v or "").split(".")
+        good = hmac.new(LINK_KEY, f"{uid_s}.{exp_s}".encode(), hashlib.sha256).hexdigest()[:32]
+        if hmac.compare_digest(sig, good) and int(exp_s) > time.time():
+            return int(uid_s)
+    except Exception:
+        pass
+    return None
+
+
+def app_url(uid: int, path: str = "") -> str:
+    return f"{WEBAPP_URL}{path}?v={make_link(uid)}"
+
+
+async def load_aliases():
+    async with db_pool.acquire() as c:
+        for r in await c.fetch("SELECT alias_id, user_id FROM id_alias"):
+            alias_cache[r["alias_id"]] = r["user_id"]
+
+
+async def set_alias(alias: int, real: int):
+    if alias == real:
+        return
+    async with db_pool.acquire() as c:
+        await c.execute(
+            "INSERT INTO id_alias (alias_id, user_id) VALUES ($1,$2) "
+            "ON CONFLICT (alias_id) DO UPDATE SET user_id=EXCLUDED.user_id", alias, real)
+    alias_cache[alias] = real
+    status_cache.pop(alias, None)
+    status_cache.pop(real, None)
+    log.info("ID %s из мини-аппа -> настоящий ID %s", alias, real)
+
+
+async def record_bot_seen(uid: int, username: Optional[str]):
+    """Запоминаем ID и username так, как их видит бот (из обычных сообщений)."""
+    now = time.time()
+    prev = bot_seen_ts.get(uid)
+    if prev and prev[1] == username and now - prev[0] < 3600:
+        return
+    bot_seen_ts[uid] = (now, username)
+    try:
+        async with db_pool.acquire() as c:
+            await c.execute(
+                "INSERT INTO bot_seen (user_id, username) VALUES ($1,$2) "
+                "ON CONFLICT (user_id) DO UPDATE SET username=EXCLUDED.username, seen_at=NOW()", uid, username)
+    except Exception:
+        log.exception("bot_seen")
+
+
+async def find_alias(uid: int, username: Optional[str]) -> Optional[int]:
+    if not username:
+        return None
+    now = time.time()
+    if now - alias_miss.get(uid, 0) < 120:
+        return None
+    async with db_pool.acquire() as c:
+        if await c.fetchval("SELECT 1 FROM bot_seen WHERE user_id=$1", uid):
+            alias_miss[uid] = now          # этот ID бот уже знает: он и есть настоящий
+            return None
+        rows = await c.fetch("SELECT user_id FROM bot_seen WHERE LOWER(username)=$1 LIMIT 2", username.lower())
+    if len(rows) == 1:
+        return rows[0]["user_id"]
+    if len(alias_miss) > 20000:
+        alias_miss.clear()
+    alias_miss[uid] = now
+    return None
+
+
 # ======================= БАЗА ДАННЫХ =======================
 async def wipe_all():
     """Полная очистка: все игроки, промокоды, игры, сессии. Сохраняются только аккаунты админов (с нулевым балансом)."""
@@ -203,10 +296,14 @@ async def init_db():
         if SCHEMA_FILE.exists():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
         await c.execute("CREATE TABLE IF NOT EXISTS app_meta (k TEXT PRIMARY KEY, v TEXT)")
+        await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
+        await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
+                        "seen_at TIMESTAMPTZ DEFAULT NOW())")
         for aid in DEFAULT_ADMINS:
             await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", aid)
         admin_cache.update(r["user_id"] for r in await c.fetch("SELECT user_id FROM admins"))
         done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
+    await load_aliases()
     if done != WIPE_TAG:
         log.warning("Выполняю полную очистку базы (%s)", WIPE_TAG)
         await wipe_all()
@@ -609,11 +706,12 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     rows = []
     if WEBAPP_URL:
-        b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=WEBAPP_URL))
+        # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
+        b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
         b.button(text="🌐 Открыть в браузере", url=WEBAPP_URL)
         rows += [1, 1]
         if is_admin(uid):
-            b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=WEBAPP_URL + "/admin"))
+            b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
     rows.append(1)
@@ -626,6 +724,7 @@ async def access_middleware(handler, event, data):
     if user is None or user.is_bot:
         return await handler(event, data)
     mark_online(user.id)
+    spawn(record_bot_seen(user.id, user.username))
     await claim_admin_by_username(user.id, user.username)
     banned, until = await user_status(user.id, user.username)
     if banned and not is_admin(user.id):
@@ -676,8 +775,12 @@ async def cmd_start(message: types.Message):
 @router.message(Command("id"))
 async def cmd_id(message: types.Message):
     uid = message.from_user.id
-    await message.answer(f"🆔 Твой настоящий ID: <code>{uid}</code>\n"
-                         f"👑 Админ: <b>{'да' if is_admin(uid) else 'нет'}</b>")
+    text = (f"🆔 Твой настоящий ID: <code>{uid}</code>\n"
+            f"👑 Админ: <b>{'да' if is_admin(uid) else 'нет'}</b>")
+    mine = sorted(a for a, r in alias_cache.items() if r == uid)
+    if mine:
+        text += "\n📱 В мини-приложении Telegram присылает тебя как: " + ", ".join(f"<code>{a}</code>" for a in mine)
+    await message.answer(text)
 
 
 @router.message(Command("admin"))
@@ -691,7 +794,7 @@ async def cmd_admin(message: types.Message):
         await message.answer("⚠️ Не задан WEBAPP_URL, не могу открыть панель.")
         return
     b = InlineKeyboardBuilder()
-    b.button(text="💀 Открыть админ-панель", web_app=WebAppInfo(url=WEBAPP_URL + "/admin"))
+    b.button(text="💀 Открыть админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
     await message.answer("💀 <b>Админ-панель</b>", reply_markup=b.as_markup())
 
 
@@ -741,15 +844,27 @@ def validate_init_data(init_data: str) -> Optional[dict]:
 
 
 async def authenticate(request: web.Request):
-    """(id, username, из_telegram). Из Telegram — значит ID подписан Telegram и это настоящий ID клиента."""
+    """(id, username, из_telegram). ID — настоящий (тот, что видит бот), даже если мини-апп получил другой."""
     init = request.headers.get("X-Init-Data", "")
     if init:
         u = validate_init_data(init)
-        return (int(u["id"]), u.get("username"), True) if u else None
+        if not u:
+            return None
+        uid, uname = int(u["id"]), u.get("username")
+        real = verify_link(request.headers.get("X-Link", ""))
+        if real and real != uid and alias_cache.get(uid) != real:
+            await set_alias(uid, real)                 # ссылка из чата с ботом: самый надёжный способ
+        if uid not in alias_cache:
+            guess = await find_alias(uid, uname)       # запасной способ: по username
+            if guess:
+                await set_alias(uid, guess)
+        return alias_cache.get(uid, uid), uname, True
     tok = request.headers.get("X-Token", "")
     if tok:
         row = await session_user(tok)
-        return (row["user_id"], row["login"], False) if row else None
+        if not row:
+            return None
+        return WEB_ALIASES.get(row["login"].lower(), row["user_id"]), row["login"], False
     return None
 
 
@@ -1173,11 +1288,21 @@ async def healthcheck(request):
     return web.Response(text="OK")
 
 
+# Скрипт, который страница получает от сервера: запоминает подписанную ссылку из чата с ботом
+# и добавляет её ко всем запросам. Благодаря этому правки в index.html и admin.html для ссылки не нужны.
+LINK_JS = ("<script>(function(){var L=null;try{L=new URLSearchParams(location.search).get('v');"
+           "if(L)localStorage.setItem('link',L);else L=localStorage.getItem('link')}catch(e){}"
+           "if(!L)return;var f=window.fetch;window.fetch=function(u,o){o=o||{};"
+           "var h=Object.assign({},o.headers||{});h['X-Link']=L;o.headers=h;return f.call(this,u,o)}})();</script>")
+
+
 def _page(path: Path):
     async def handler(request: web.Request):
-        if path.exists():
-            return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
-        return web.Response(text="OK")
+        if not path.exists():
+            return web.Response(text="OK")
+        text = path.read_text("utf-8").replace("</head>", LINK_JS + "</head>", 1)
+        return web.Response(text=text, content_type="text/html", charset="utf-8",
+                            headers={"Cache-Control": "no-cache"})
     return handler
 
 
