@@ -7,7 +7,6 @@ import logging
 import os
 import random
 import re
-import secrets
 import ssl
 import time
 from datetime import datetime, timedelta
@@ -60,22 +59,10 @@ INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
 ADMIN_USERNAME = "sardelka"
-# Админом по СВОЕМУ НАСТОЯЩЕМУ Telegram-ID автоматически становится аккаунт с одним из этих username.
-# Username берётся из подписанных данных Telegram, подделать его нельзя. ID запоминается в базе навсегда.
-# Добавить ещё: переменная ADMIN_USERNAMES (через запятую). Выключить это правило: ADMIN_BY_USERNAME=0
-ADMIN_USERNAMES = {ADMIN_USERNAME.lower()} | {
-    x.lower() for x in re.findall(r"[A-Za-z0-9_]{4,32}", os.environ.get("ADMIN_USERNAMES", ""))}
-ADMIN_BY_USERNAME = os.environ.get("ADMIN_BY_USERNAME", "1") != "0"
-# Админы по ID: настоящий ID, который видит БОТ (у тебя это 26), веб-аккаунт 26 (в базе -26),
-# плюс всё из переменной ADMIN_IDS (через запятую, можно с минусом для веб-аккаунтов)
-DEFAULT_ADMINS = {1780243634, 26, -26} | {int(x) for x in re.findall(r"-?\d+", os.environ.get("ADMIN_IDS", ""))}
-
-# Веб-аккаунты (вход по логину в браузере), которые должны работать под нужным ID.
-# Переменная WEB_ALIAS на Render: логин:номер через запятую, например  sardelka:26
-WEB_ALIASES = {"sardelka": -26}          # логин -> ID в базе (минус = веб-аккаунт)
-WEB_ALIASES.update({m.group(1).lower(): -int(m.group(2))
-                    for m in re.finditer(r"([A-Za-z0-9_]{3,20})\s*:\s*(\d{1,12})",
-                                         os.environ.get("WEB_ALIAS", ""))})
+# Админ-панель только у аккаунта с username @sardelka (по его НАСТОЯЩЕМУ Telegram-ID).
+# Username берётся из подписанных данных Telegram, подделать его нельзя.
+# У остальных игроков панели нет, и открыть её они не могут.
+ADMIN_USERNAMES = {ADMIN_USERNAME.lower()}
 
 # Жёсткая привязка «ID из мини-аппа -> настоящий ID». Переменная ID_ALIAS на Render: 5:26,7:31
 FIXED_ALIASES = {int(a): int(b) for a, b in
@@ -151,7 +138,7 @@ def spawn(coro):
 
 
 # ======================= КЭШИ (скорость) =======================
-admin_cache: set = set(DEFAULT_ADMINS)
+admin_cache: set = set()      # заполняется только по username @sardelka
 status_cache: dict = {}      # uid -> (ts, is_banned, ban_until)
 STATUS_TTL = 30
 _total = [0.0, 0]
@@ -162,17 +149,12 @@ def is_admin(uid: int) -> bool:
 
 
 async def claim_admin_by_username(uid: int, username: Optional[str]) -> bool:
-    """Telegram-аккаунт с username из ADMIN_USERNAMES получает админку по своему настоящему ID."""
-    if not ADMIN_BY_USERNAME or uid <= 0 or not username or username.lower() not in ADMIN_USERNAMES:
+    """Админка только у @sardelka. ID запоминается в памяти при каждом заходе."""
+    if uid <= 0 or not username or username.lower() not in ADMIN_USERNAMES:
         return False
     if uid not in admin_cache:
-        try:
-            async with db_pool.acquire() as c:
-                await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", uid)
-        except Exception:
-            log.exception("claim_admin")
         admin_cache.add(uid)
-        log.info("Админ по username @%s -> ID %s", username, uid)
+        log.info("Админ @%s -> ID %s", username, uid)
     return True
 
 
@@ -184,19 +166,16 @@ def display_id(uid: int) -> int:
 # ======================= ЕДИНЫЙ НАСТОЯЩИЙ ID (бот <-> мини-апп <-> сайт) =======================
 # Бот видит человека под одним ID (у тебя 26), а мини-апп может получать из Telegram другой (у тебя 5).
 # Чтобы везде был один настоящий ID, сервер помнит соответствие «ID из мини-аппа -> ID, который видит бот».
-# Оно запоминается само:
+# Оно запоминается само (регистрации нет: аккаунт = твой Telegram, ID один и тот же везде):
 #   1) личная кнопка меню / кнопки из чата с ботом открывают мини-апп с подписанной ссылкой,
 #      внутри которой ID, который видит бот;
 #   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один);
-#   3) веб-аккаунт привязывается к Telegram-ID командой /link логин пароль.
 LINK_DAYS = 30
 LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
 alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
 alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
 bot_seen_ts: dict = {}       # uid -> (время, username) последней записи в bot_seen
-web_links: dict = {}         # ID веб-аккаунта (с минусом) -> настоящий Telegram-ID
 menu_set_ts: dict = {}       # uid -> когда последний раз ставили личную кнопку меню
-link_try: dict = {}          # uid -> времена попыток /link
 
 
 def make_link(uid: int) -> str:
@@ -227,12 +206,6 @@ async def load_aliases():
     alias_cache.update(FIXED_ALIASES)
 
 
-async def load_web_links():
-    async with db_pool.acquire() as c:
-        for r in await c.fetch("SELECT web_id, user_id FROM web_link"):
-            web_links[r["web_id"]] = r["user_id"]
-
-
 async def set_alias(alias: int, real: int):
     if alias == real:
         return
@@ -244,25 +217,6 @@ async def set_alias(alias: int, real: int):
     status_cache.pop(alias, None)
     status_cache.pop(real, None)
     log.info("ID %s из мини-аппа -> настоящий ID %s", alias, real)
-
-
-async def link_web(login: str, password: str, tg_id: int):
-    """Привязка веб-аккаунта к Telegram-ID: на сайте будет показываться tg_id, баланс переносится."""
-    web_id = await login_web(login, password)
-    if web_id is None:
-        return "wrong", 0
-    async with db_pool.acquire() as c:
-        async with c.transaction():
-            moved = await c.fetchval("SELECT balance FROM users WHERE user_id=$1 FOR UPDATE", web_id) or 0
-            await c.execute("UPDATE users SET balance=balance+$1 WHERE user_id=$2", moved, tg_id)
-            await c.execute("UPDATE users SET balance=0 WHERE user_id=$1", web_id)
-            await c.execute(
-                "INSERT INTO web_link (web_id, user_id) VALUES ($1,$2) "
-                "ON CONFLICT (web_id) DO UPDATE SET user_id=EXCLUDED.user_id", web_id, tg_id)
-    web_links[web_id] = tg_id
-    status_cache.pop(web_id, None)
-    status_cache.pop(tg_id, None)
-    return "ok", moved
 
 
 async def set_personal_menu(uid: int):
@@ -329,14 +283,11 @@ async def wipe_all():
             await c.execute("DELETE FROM promocodes")
             await c.execute("DELETE FROM web_sessions WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM web_accounts WHERE user_id <> ALL($1::bigint[])", keep)
-            await c.execute("DELETE FROM web_link WHERE web_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM users WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("UPDATE users SET balance=0, spent=0, streak=0, last_daily=NULL, "
                             "is_banned=FALSE, ban_until=NULL")
     status_cache.clear()
     online_seen.clear()
-    web_links.clear()
-    await load_web_links()
     _total[0] = 0.0
 
 
@@ -356,13 +307,9 @@ async def init_db():
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("CREATE TABLE IF NOT EXISTS web_link (web_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
-        for aid in DEFAULT_ADMINS:
-            await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", aid)
-        admin_cache.update(r["user_id"] for r in await c.fetch("SELECT user_id FROM admins"))
+        await c.execute("DELETE FROM admins")          # админы теперь только по username
         done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
     await load_aliases()
-    await load_web_links()
     if done != WIPE_TAG:
         log.warning("Выполняю полную очистку базы (%s)", WIPE_TAG)
         await wipe_all()
@@ -400,7 +347,8 @@ async def user_status(uid: int, username: Optional[str]):
 
 USER_SQL = ("SELECT user_id, username, balance, spent, is_banned, ban_until, registered_at, streak, "
             "CASE WHEN last_daily IS NULL THEN NULL "
-            "ELSE EXTRACT(EPOCH FROM (NOW()-last_daily))::float8 END AS ago "
+            "ELSE EXTRACT(EPOCH FROM (NOW()-last_daily))::float8 END AS ago, "
+            "EXTRACT(EPOCH FROM (NOW()-registered_at))::float8 AS age "
             "FROM users WHERE user_id=$1")
 
 
@@ -469,80 +417,8 @@ async def get_top(limit: int = 10):
     # только те, кто реально играл после обнуления
     async with db_pool.acquire() as c:
         return await c.fetch(
-            "SELECT user_id, username, balance FROM users WHERE balance>0 AND spent>0 "
+            "SELECT user_id, username, balance FROM users WHERE user_id>0 AND balance>0 AND spent>0 "
             "ORDER BY balance DESC, user_id LIMIT $1", limit)
-
-
-# ======================= ВЕБ-АККАУНТЫ =======================
-LOGIN_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
-
-
-def _hash_pw(password: str) -> str:
-    salt = os.urandom(16)
-    h = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1)
-    return salt.hex() + ":" + h.hex()
-
-
-def _check_pw(password: str, stored: str) -> bool:
-    try:
-        salt_hex, h_hex = stored.split(":")
-        h = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), n=2 ** 14, r=8, p=1)
-        return hmac.compare_digest(h.hex(), h_hex)
-    except Exception:
-        return False
-
-
-async def register_web(login: str, password: str):
-    pw_hash = await asyncio.to_thread(_hash_pw, password)
-    try:
-        async with db_pool.acquire() as c:
-            async with c.transaction():
-                if await c.fetchval("SELECT 1 FROM users WHERE LOWER(username)=$1", login.lower()):
-                    return "taken"
-                uid = await c.fetchval("SELECT nextval('web_user_seq')")
-                await c.execute(
-                    "INSERT INTO web_accounts (user_id, login, login_lower, pw_hash) VALUES ($1,$2,$3,$4)",
-                    uid, login, login.lower(), pw_hash)
-                await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,$2,$3,0)",
-                                uid, login, START_BALANCE)
-                return uid
-    except asyncpg.UniqueViolationError:
-        return "taken"
-
-
-async def login_web(login: str, password: str) -> Optional[int]:
-    async with db_pool.acquire() as c:
-        row = await c.fetchrow("SELECT user_id, pw_hash FROM web_accounts WHERE login_lower=$1", login.lower())
-    if not row:
-        return None
-    ok = await asyncio.to_thread(_check_pw, password, row["pw_hash"])
-    return row["user_id"] if ok else None
-
-
-def _tok_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-async def create_session(uid: int) -> str:
-    token = secrets.token_urlsafe(32)
-    async with db_pool.acquire() as c:
-        await c.execute("DELETE FROM web_sessions WHERE created_at < NOW() - make_interval(days => $1)",
-                        SESSION_DAYS)
-        await c.execute("INSERT INTO web_sessions (token_hash, user_id) VALUES ($1,$2)", _tok_hash(token), uid)
-    return token
-
-
-async def session_user(token: str):
-    async with db_pool.acquire() as c:
-        return await c.fetchrow(
-            "SELECT s.user_id, a.login FROM web_sessions s JOIN web_accounts a ON a.user_id=s.user_id "
-            "WHERE s.token_hash=$1 AND s.created_at > NOW() - make_interval(days => $2)",
-            _tok_hash(token), SESSION_DAYS)
-
-
-async def drop_session(token: str):
-    async with db_pool.acquire() as c:
-        await c.execute("DELETE FROM web_sessions WHERE token_hash=$1", _tok_hash(token))
 
 
 # ======================= ПРОМОКОДЫ =======================
@@ -828,8 +704,12 @@ async def menu_text(uid: int) -> str:
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
-    await message.answer(f"👋 Привет, {esc(message.from_user.first_name)}!\n\n{await menu_text(uid)}",
-                         reply_markup=main_menu_kb(uid))
+    info = await get_user_info(uid)
+    head = f"👋 Привет, {esc(message.from_user.first_name)}!\n\n"
+    if info and info["age"] is not None and info["age"] < 120:
+        head += f"✅ <b>Аккаунт создан!</b>\n"
+    head += f"🆔 Твой ID: <code>{uid}</code>\n\n"
+    await message.answer(head + await menu_text(uid), reply_markup=main_menu_kb(uid))
 
 
 @router.message(Command("id"))
@@ -840,48 +720,14 @@ async def cmd_id(message: types.Message):
     mine = sorted(a for a, r in alias_cache.items() if r == uid)
     if mine:
         text += "\n📱 В мини-приложении Telegram присылает тебя как: " + ", ".join(f"<code>{a}</code>" for a in mine)
-    webs = sorted(abs(w) for w, r in web_links.items() if r == uid)
-    if webs:
-        text += "\n🌐 Привязанные веб-аккаунты: " + ", ".join(f"<code>{w}</code>" for w in webs)
     await message.answer(text)
-
-
-@router.message(Command("link"))
-async def cmd_link(message: types.Message):
-    """/link логин пароль — привязывает веб-аккаунт к твоему Telegram-ID, баланс переносится."""
-    uid = message.from_user.id
-    now = time.time()
-    tries = [t for t in link_try.get(uid, []) if now - t < 600]
-    if len(tries) >= 5:
-        await message.answer("⏳ Слишком много попыток, подожди 10 минут.")
-        return
-    link_try[uid] = tries + [now]
-    if len(link_try) > 20000:
-        link_try.clear()
-    parts = (message.text or "").split(maxsplit=2)
-    try:
-        await message.delete()              # чтобы пароль не оставался в чате
-    except Exception:
-        pass
-    if len(parts) < 3:
-        await message.answer("Напиши: <code>/link логин пароль</code>\n"
-                             "Веб-аккаунт привяжется к твоему Telegram-ID, баланс перенесётся.")
-        return
-    status, moved = await link_web(parts[1].strip(), parts[2].strip(), uid)
-    if status != "ok":
-        await message.answer("❌ Неверный логин или пароль.")
-        return
-    await message.answer(f"✅ Аккаунт привязан. Теперь на сайте у тебя ID <code>{uid}</code>.\n"
-                         f"Перенесено крон: <b>{fmt(moved)}</b> 🪙\n"
-                         f"Выйди и снова войди на сайте.")
 
 
 @router.message(Command("admin"))
 async def cmd_admin(message: types.Message):
     uid = message.from_user.id
     if not is_admin(uid):
-        await message.answer(f"🚫 Нет доступа.\n\nТвой ID: <code>{uid}</code>\n"
-                             f"Чтобы стать админом, добавь этот ID в переменную ADMIN_IDS на Render.")
+        await message.answer("🚫 Нет доступа.")
         return
     if not WEBAPP_URL:
         await message.answer("⚠️ Не задан WEBAPP_URL, не могу открыть панель.")
@@ -952,14 +798,6 @@ async def authenticate(request: web.Request):
             if guess:
                 await set_alias(uid, guess)
         return alias_cache.get(uid, uid), uname, True
-    tok = request.headers.get("X-Token", "")
-    if tok:
-        row = await session_user(tok)
-        if not row:
-            return None
-        # привязка через /link -> фиксированный алиас по логину -> собственный номер веб-аккаунта
-        real = web_links.get(row["user_id"]) or WEB_ALIASES.get(row["login"].lower()) or row["user_id"]
-        return real, row["login"], False
     return None
 
 
@@ -995,76 +833,6 @@ def api_route(fn, admin: bool = False):
             return web.json_response({"error": "server"}, status=500)
         return web.json_response(data)
     return wrapper
-
-
-auth_hits: dict = {}
-
-
-def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
-    ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote or "?")
-    now = time.time()
-    hits = [t for t in auth_hits.get(ip, []) if now - t < window]
-    if len(hits) >= limit:
-        auth_hits[ip] = hits
-        return False
-    hits.append(now)
-    auth_hits[ip] = hits
-    if len(auth_hits) > 5000:
-        for k in [k for k, v in auth_hits.items() if not v or now - v[-1] > window]:
-            auth_hits.pop(k, None)
-    return True
-
-
-def err(code: str, status: int = 400):
-    return web.json_response({"error": code}, status=status)
-
-
-async def auth_register(request: web.Request):
-    if not rate_ok(request):
-        return err("rate", 429)
-    b = await read_json(request)
-    login, pw = str(b.get("login", "")).strip(), str(b.get("password", ""))
-    if not LOGIN_RE.match(login):
-        return err("bad_login")
-    if not (6 <= len(pw) <= 64):
-        return err("bad_password")
-    try:
-        res = await register_web(login, pw)
-        if res == "taken":
-            return err("taken")
-        token = await create_session(res)
-    except Exception:
-        log.exception("register")
-        return err("server", 500)
-    return web.json_response({"token": token})
-
-
-async def auth_login(request: web.Request):
-    if not rate_ok(request):
-        return err("rate", 429)
-    b = await read_json(request)
-    login, pw = str(b.get("login", "")).strip(), str(b.get("password", ""))
-    if not LOGIN_RE.match(login) or not pw or len(pw) > 64:
-        return err("wrong")
-    try:
-        uid = await login_web(login, pw)
-        if uid is None:
-            return err("wrong")
-        token = await create_session(uid)
-    except Exception:
-        log.exception("login")
-        return err("server", 500)
-    return web.json_response({"token": token})
-
-
-async def auth_logout(request: web.Request):
-    tok = request.headers.get("X-Token", "")
-    if tok:
-        try:
-            await drop_session(tok)
-        except Exception:
-            log.exception("logout")
-    return web.json_response({"ok": True})
 
 
 def public_config() -> dict:
@@ -1353,24 +1121,6 @@ async def adm_promo_delete(uid: int, body: dict):
     return {"ok": True}
 
 
-async def adm_grant(uid: int, body: dict):
-    t = await need_target(body)
-    async with db_pool.acquire() as c:
-        await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", t)
-    admin_cache.add(t)
-    return {"ok": True}
-
-
-async def adm_revoke(uid: int, body: dict):
-    t = await need_target(body)
-    if t in DEFAULT_ADMINS:
-        raise ApiError("protected")
-    async with db_pool.acquire() as c:
-        await c.execute("DELETE FROM admins WHERE user_id=$1", t)
-    admin_cache.discard(t)
-    return {"ok": True}
-
-
 async def adm_wipe(uid: int, body: dict):
     if body.get("confirm") != "WIPE":
         raise ApiError("bad_request")
@@ -1406,9 +1156,6 @@ def build_web_app() -> web.Application:
     app.router.add_get("/", _page(INDEX_FILE))
     app.router.add_get("/admin", _page(ADMIN_FILE))
     app.router.add_get("/healthcheck", healthcheck)
-    app.router.add_post("/api/auth/register", auth_register)
-    app.router.add_post("/api/auth/login", auth_login)
-    app.router.add_post("/api/auth/logout", auth_logout)
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
@@ -1418,8 +1165,7 @@ def build_web_app() -> web.Application:
                      ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
                      ("unban", adm_unban), ("broadcast", adm_broadcast),
                      ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
-                     ("promo_delete", adm_promo_delete), ("grant", adm_grant),
-                     ("revoke", adm_revoke), ("wipe", adm_wipe)):
+                     ("promo_delete", adm_promo_delete), ("wipe", adm_wipe)):
         app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
