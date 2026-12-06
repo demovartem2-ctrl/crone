@@ -33,9 +33,8 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bot")
 
 # ======================= НАСТРОЙКИ =======================
-# ---- Впиши значения сюда (между кавычками) ИЛИ задай переменными на Render. Если здесь пусто — берётся с Render.
-# Токен лучше НЕ хранить в коде (особенно если код лежит на GitHub): задай переменную TOKEN на Render.
-BOT_TOKEN = "269:c2SH4Sd8u2ugAoC03QnPa51c7nuqd4qBFTK"        # токен из @BotFather, например "123456:AAH..."
+# Токен НЕ храни в коде: задай переменную TOKEN на Render. Здесь оставь пустым.
+BOT_TOKEN = ""        # токен из @BotFather
 DB_URL = ""           # строка подключения из Supabase (URI)
 WEBAPP = ""           # адрес сервиса, например "https://crone.onrender.com"
 API_SERVER = "https://31.76.29.36:8081/bot"   # свой сервер Bot API (оставь "" для обычного Telegram)
@@ -47,7 +46,7 @@ def _clean(v: str) -> str:
 
 TOKEN = _clean(os.environ.get("TOKEN", "") or BOT_TOKEN)
 if not TOKEN:
-    raise RuntimeError("Не задан токен: впиши его в BOT_TOKEN в main.py или в переменную TOKEN на Render")
+    raise RuntimeError("Не задан токен: задай переменную TOKEN на Render (или впиши в BOT_TOKEN)")
 API_BASE = _clean(os.environ.get("API_BASE", "") or API_SERVER).rstrip("/")
 if API_BASE.endswith("/bot"):          # aiogram сам добавляет /bot<токен>, лишнее убираем
     API_BASE = API_BASE[:-4]
@@ -73,8 +72,14 @@ DEFAULT_ADMINS = {1780243634, 26, -26} | {int(x) for x in re.findall(r"-?\d+", o
 
 # Веб-аккаунты (вход по логину в браузере), которые должны работать под нужным ID.
 # Переменная WEB_ALIAS на Render: логин:номер через запятую, например  sardelka:26
-WEB_ALIASES = {m.group(1).lower(): -int(m.group(2))
-               for m in re.finditer(r"([A-Za-z0-9_]{3,20})\s*:\s*(\d{1,12})", os.environ.get("WEB_ALIAS", ""))}
+WEB_ALIASES = {"sardelka": -26}          # логин -> ID в базе (минус = веб-аккаунт)
+WEB_ALIASES.update({m.group(1).lower(): -int(m.group(2))
+                    for m in re.finditer(r"([A-Za-z0-9_]{3,20})\s*:\s*(\d{1,12})",
+                                         os.environ.get("WEB_ALIAS", ""))})
+
+# Жёсткая привязка «ID из мини-аппа -> настоящий ID». Переменная ID_ALIAS на Render: 5:26,7:31
+FIXED_ALIASES = {int(a): int(b) for a, b in
+                 re.findall(r"(-?\d+)\s*:\s*(-?\d+)", os.environ.get("ID_ALIAS", "5:26"))}
 
 # Одноразовая полная очистка при запуске. Метка хранится в БД: пока она не меняется — очистка повторно не запускается.
 # Хочешь снести всё ещё раз — поменяй строку и перезапусти.
@@ -176,17 +181,22 @@ def display_id(uid: int) -> int:
     return abs(int(uid))
 
 
-# ======================= ЕДИНЫЙ НАСТОЯЩИЙ ID (бот <-> мини-апп) =======================
+# ======================= ЕДИНЫЙ НАСТОЯЩИЙ ID (бот <-> мини-апп <-> сайт) =======================
 # Бот видит человека под одним ID (у тебя 26), а мини-апп может получать из Telegram другой (у тебя 5).
 # Чтобы везде был один настоящий ID, сервер помнит соответствие «ID из мини-аппа -> ID, который видит бот».
-# Оно запоминается само, двумя способами:
-#   1) кнопка из чата с ботом открывает мини-апп с подписанной ссылкой, внутри которой ID, который видит бот;
-#   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один).
+# Оно запоминается само:
+#   1) личная кнопка меню / кнопки из чата с ботом открывают мини-апп с подписанной ссылкой,
+#      внутри которой ID, который видит бот;
+#   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один);
+#   3) веб-аккаунт привязывается к Telegram-ID командой /link логин пароль.
 LINK_DAYS = 30
 LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
 alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
 alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
 bot_seen_ts: dict = {}       # uid -> (время, username) последней записи в bot_seen
+web_links: dict = {}         # ID веб-аккаунта (с минусом) -> настоящий Telegram-ID
+menu_set_ts: dict = {}       # uid -> когда последний раз ставили личную кнопку меню
+link_try: dict = {}          # uid -> времена попыток /link
 
 
 def make_link(uid: int) -> str:
@@ -214,6 +224,13 @@ async def load_aliases():
     async with db_pool.acquire() as c:
         for r in await c.fetch("SELECT alias_id, user_id FROM id_alias"):
             alias_cache[r["alias_id"]] = r["user_id"]
+    alias_cache.update(FIXED_ALIASES)
+
+
+async def load_web_links():
+    async with db_pool.acquire() as c:
+        for r in await c.fetch("SELECT web_id, user_id FROM web_link"):
+            web_links[r["web_id"]] = r["user_id"]
 
 
 async def set_alias(alias: int, real: int):
@@ -227,6 +244,43 @@ async def set_alias(alias: int, real: int):
     status_cache.pop(alias, None)
     status_cache.pop(real, None)
     log.info("ID %s из мини-аппа -> настоящий ID %s", alias, real)
+
+
+async def link_web(login: str, password: str, tg_id: int):
+    """Привязка веб-аккаунта к Telegram-ID: на сайте будет показываться tg_id, баланс переносится."""
+    web_id = await login_web(login, password)
+    if web_id is None:
+        return "wrong", 0
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            moved = await c.fetchval("SELECT balance FROM users WHERE user_id=$1 FOR UPDATE", web_id) or 0
+            await c.execute("UPDATE users SET balance=balance+$1 WHERE user_id=$2", moved, tg_id)
+            await c.execute("UPDATE users SET balance=0 WHERE user_id=$1", web_id)
+            await c.execute(
+                "INSERT INTO web_link (web_id, user_id) VALUES ($1,$2) "
+                "ON CONFLICT (web_id) DO UPDATE SET user_id=EXCLUDED.user_id", web_id, tg_id)
+    web_links[web_id] = tg_id
+    status_cache.pop(web_id, None)
+    status_cache.pop(tg_id, None)
+    return "ok", moved
+
+
+async def set_personal_menu(uid: int):
+    """Личная кнопка меню с подписанной ссылкой: мини-апп сразу узнаёт настоящий ID."""
+    if not WEBAPP_URL or uid <= 0:
+        return
+    now = time.time()
+    if now - menu_set_ts.get(uid, 0) < 3600:
+        return
+    menu_set_ts[uid] = now
+    if len(menu_set_ts) > 20000:
+        menu_set_ts.clear()
+    try:
+        await bot.set_chat_menu_button(
+            chat_id=uid,
+            menu_button=MenuButtonWebApp(text="🎮 Играть", web_app=WebAppInfo(url=app_url(uid, "/"))))
+    except Exception as e:
+        log.warning("menu button %s: %s", uid, e)
 
 
 async def record_bot_seen(uid: int, username: Optional[str]):
@@ -275,11 +329,14 @@ async def wipe_all():
             await c.execute("DELETE FROM promocodes")
             await c.execute("DELETE FROM web_sessions WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM web_accounts WHERE user_id <> ALL($1::bigint[])", keep)
+            await c.execute("DELETE FROM web_link WHERE web_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM users WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("UPDATE users SET balance=0, spent=0, streak=0, last_daily=NULL, "
                             "is_banned=FALSE, ban_until=NULL")
     status_cache.clear()
     online_seen.clear()
+    web_links.clear()
+    await load_web_links()
     _total[0] = 0.0
 
 
@@ -299,11 +356,13 @@ async def init_db():
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("CREATE TABLE IF NOT EXISTS web_link (web_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
         for aid in DEFAULT_ADMINS:
             await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", aid)
         admin_cache.update(r["user_id"] for r in await c.fetch("SELECT user_id FROM admins"))
         done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
     await load_aliases()
+    await load_web_links()
     if done != WIPE_TAG:
         log.warning("Выполняю полную очистку базы (%s)", WIPE_TAG)
         await wipe_all()
@@ -725,6 +784,7 @@ async def access_middleware(handler, event, data):
         return await handler(event, data)
     mark_online(user.id)
     spawn(record_bot_seen(user.id, user.username))
+    spawn(set_personal_menu(user.id))
     await claim_admin_by_username(user.id, user.username)
     banned, until = await user_status(user.id, user.username)
     if banned and not is_admin(user.id):
@@ -780,7 +840,40 @@ async def cmd_id(message: types.Message):
     mine = sorted(a for a, r in alias_cache.items() if r == uid)
     if mine:
         text += "\n📱 В мини-приложении Telegram присылает тебя как: " + ", ".join(f"<code>{a}</code>" for a in mine)
+    webs = sorted(abs(w) for w, r in web_links.items() if r == uid)
+    if webs:
+        text += "\n🌐 Привязанные веб-аккаунты: " + ", ".join(f"<code>{w}</code>" for w in webs)
     await message.answer(text)
+
+
+@router.message(Command("link"))
+async def cmd_link(message: types.Message):
+    """/link логин пароль — привязывает веб-аккаунт к твоему Telegram-ID, баланс переносится."""
+    uid = message.from_user.id
+    now = time.time()
+    tries = [t for t in link_try.get(uid, []) if now - t < 600]
+    if len(tries) >= 5:
+        await message.answer("⏳ Слишком много попыток, подожди 10 минут.")
+        return
+    link_try[uid] = tries + [now]
+    if len(link_try) > 20000:
+        link_try.clear()
+    parts = (message.text or "").split(maxsplit=2)
+    try:
+        await message.delete()              # чтобы пароль не оставался в чате
+    except Exception:
+        pass
+    if len(parts) < 3:
+        await message.answer("Напиши: <code>/link логин пароль</code>\n"
+                             "Веб-аккаунт привяжется к твоему Telegram-ID, баланс перенесётся.")
+        return
+    status, moved = await link_web(parts[1].strip(), parts[2].strip(), uid)
+    if status != "ok":
+        await message.answer("❌ Неверный логин или пароль.")
+        return
+    await message.answer(f"✅ Аккаунт привязан. Теперь на сайте у тебя ID <code>{uid}</code>.\n"
+                         f"Перенесено крон: <b>{fmt(moved)}</b> 🪙\n"
+                         f"Выйди и снова войди на сайте.")
 
 
 @router.message(Command("admin"))
@@ -864,7 +957,9 @@ async def authenticate(request: web.Request):
         row = await session_user(tok)
         if not row:
             return None
-        return WEB_ALIASES.get(row["login"].lower(), row["user_id"]), row["login"], False
+        # привязка через /link -> фиксированный алиас по логину -> собственный номер веб-аккаунта
+        real = web_links.get(row["user_id"]) or WEB_ALIASES.get(row["login"].lower()) or row["user_id"]
+        return real, row["login"], False
     return None
 
 
