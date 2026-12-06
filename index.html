@@ -10,7 +10,7 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
 body::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(520px 320px at 90% -5%,rgba(139,92,255,.22),transparent 70%),radial-gradient(480px 300px at -10% 8%,rgba(91,140,255,.18),transparent 70%)}
-button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
 #app{position:relative;display:flex;flex-direction:column;height:100%;max-width:520px;margin:0 auto}
 #app.noauth header,#app.noauth nav{display:none}
 header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 16px 6px}
@@ -19,16 +19,15 @@ header{display:flex;justify-content:space-between;align-items:center;gap:10px;pa
 .who .t{min-width:0}
 .who b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
 .onl{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;position:relative}
-.dot::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:var(--ok);opacity:.4;animation:ping 1.8s infinite}
-@keyframes ping{0%{transform:scale(.6);opacity:.55}100%{transform:scale(1.8);opacity:0}}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block}
 .bal{flex:none;background:rgba(255,194,75,.1);border:1px solid rgba(255,194,75,.35);border-radius:999px;padding:8px 14px;font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums}
 .bal::before{content:"🪙 "}
 main{flex:1;overflow-y:auto;padding:10px 16px 96px;-webkit-overflow-scrolling:touch}
-.view{animation:enter .25s ease both}
-@keyframes enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-nav{position:absolute;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:4px;padding:6px;background:rgba(21,25,34,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(0,0,0,.45);z-index:5}
-nav button{flex:1;padding:9px 0 7px;border-radius:16px;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:1px;font-size:20px;transition:.2s}
+.view{animation:enter .2s ease both}
+.view.still{animation:none}
+@keyframes enter{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+nav{position:absolute;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:4px;padding:6px;background:rgba(21,25,34,.97);border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(0,0,0,.45);z-index:5}
+nav button{flex:1;padding:9px 0 7px;border-radius:16px;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:1px;font-size:20px}
 nav button span{font-size:11px;font-weight:600}
 nav button.on{color:var(--text);background:linear-gradient(135deg,rgba(91,140,255,.32),rgba(139,92,255,.32))}
 h2{margin:0;font-size:21px}
@@ -48,9 +47,7 @@ h2{margin:0;font-size:21px}
 .gcard{position:relative;overflow:hidden;border-radius:var(--r);padding:16px;text-align:left;min-height:150px;display:flex;flex-direction:column;justify-content:flex-end;gap:2px;border:1px solid rgba(255,255,255,.08);transition:transform .12s}
 .gcard.wide{grid-column:span 2;min-height:116px}
 .gcard:active{transform:scale(.97)}
-.gcard .e{position:absolute;top:10px;right:12px;font-size:54px;filter:drop-shadow(0 6px 10px rgba(0,0,0,.35));animation:float 3.2s ease-in-out infinite}
-.gcard:nth-child(2) .e{animation-delay:-.8s}.gcard:nth-child(3) .e{animation-delay:-1.6s}.gcard:nth-child(4) .e{animation-delay:-2.4s}
-@keyframes float{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-8px) rotate(4deg)}}
+.gcard .e{position:absolute;top:10px;right:12px;font-size:54px;filter:drop-shadow(0 6px 10px rgba(0,0,0,.35))}
 .gcard b{font-size:18px;position:relative}
 .gcard small{font-size:12.5px;opacity:.9;position:relative}
 .gcard .badge{align-self:flex-start;background:rgba(0,0,0,.28);border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:700;margin-bottom:6px;position:relative}
@@ -65,12 +62,7 @@ h2{margin:0;font-size:21px}
 .daily .btn{width:auto;padding:11px 18px;font-size:15px;flex:none}
 .stage{display:flex;justify-content:center;align-items:center;margin:2px 0 14px}
 .orb{width:128px;height:128px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.14),rgba(255,255,255,.02) 60%);border:1px solid var(--line);box-shadow:0 0 50px rgba(91,140,255,.22)}
-.ball{font-size:68px;transition:transform .2s}
-.ball.spin{animation:spin .75s ease-in-out}
-.ball.win{animation:pop .5s ease}
-.ball.lose{filter:grayscale(.8);opacity:.7}
-@keyframes spin{0%{transform:translateY(0) rotate(0)}40%{transform:translateY(-30px) rotate(360deg)}100%{transform:translateY(0) rotate(720deg)}}
-@keyframes pop{0%{transform:scale(1)}50%{transform:scale(1.35)}100%{transform:scale(1)}}
+.ball{font-size:68px}
 .info{display:flex;gap:10px;margin-bottom:12px}
 .info div{flex:1;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:11px 6px;text-align:center}
 .info b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
@@ -78,19 +70,19 @@ h2{margin:0;font-size:21px}
 .meter{height:8px;border-radius:99px;background:var(--card2);overflow:hidden;margin:-2px 0 14px}
 .meter i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:99px}
 .seg{display:flex;gap:8px;margin-bottom:12px}
-.seg button{flex:1;padding:11px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-weight:700;transition:.15s}
+.seg button{flex:1;padding:11px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-weight:700}
 .seg button.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent}
 label{display:block;color:var(--muted);font-size:13px;font-weight:600;margin-bottom:8px}
-input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:14px;color:var(--text);padding:13px 14px;font-size:20px;font-weight:700;outline:none;transition:border-color .15s}
+input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:14px;color:var(--text);padding:13px 14px;font-size:20px;font-weight:700;outline:none}
 input:focus{border-color:var(--accent)}
 input[type=range]{padding:0;height:30px;background:none;border:0;accent-color:var(--accent);margin-top:12px}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
-.chip{padding:8px 14px;border-radius:999px;background:var(--card2);border:1px solid var(--line);font-weight:700;font-size:14px;transition:.15s}
+.chip{padding:8px 14px;border-radius:999px;background:var(--card2);border:1px solid var(--line);font-weight:700;font-size:14px}
 .chip:active{transform:scale(.94)}
 .chip.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent}
 .pot{margin-top:10px;font-size:13.5px;color:var(--muted)}
 .pot b{color:var(--ok)}
-.btn{display:block;width:100%;padding:16px;border-radius:16px;font-weight:800;font-size:17px;background:var(--card2);border:1px solid var(--line);transition:transform .12s}
+.btn{display:block;width:100%;padding:16px;border-radius:16px;font-weight:800;font-size:17px;background:var(--card2);border:1px solid var(--line);transition:transform .1s}
 .btn:active:not(:disabled){transform:scale(.98)}
 .btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:0;box-shadow:0 8px 22px rgba(91,110,255,.35)}
 .btn.gold{background:linear-gradient(135deg,#ffc24b,#ff8f3d);color:#2a1700;border:0;box-shadow:0 8px 22px rgba(255,160,60,.3)}
@@ -99,6 +91,28 @@ input[type=range]{padding:0;height:30px;background:none;border:0;accent-color:va
 .res small{display:block;color:var(--muted);font-size:12.5px;margin-top:4px}
 .res.win{display:block;background:rgba(46,204,113,.13);border:1px solid rgba(46,204,113,.5);animation:enter .3s}
 .res.lose{display:block;background:rgba(255,84,104,.11);border:1px solid rgba(255,84,104,.45);animation:enter .3s}
+
+/* ---------- арены мини-игр ---------- */
+.arena{position:relative;height:200px;border-radius:22px;overflow:hidden;margin:2px 0 14px;border:1px solid var(--line);background:linear-gradient(180deg,#1a2030 0%,#141824 60%,#10131b 100%);transition:box-shadow .3s}
+.arena.win{box-shadow:0 0 30px rgba(46,204,113,.45)}
+.arena.lose{box-shadow:0 0 30px rgba(255,84,104,.35)}
+.arena .e{position:absolute;left:0;top:0;line-height:1;pointer-events:none;will-change:transform;z-index:3}
+.arena .floor{position:absolute;left:0;right:0;bottom:0;height:34px;background:linear-gradient(180deg,#3a2a1a,#2a1d12)}
+.a-foot .floor{background:linear-gradient(180deg,#1f6b3a,#17522c)}
+.a-dice .floor{background:linear-gradient(180deg,#2a1a3a,#1d1230)}
+.bk-board{position:absolute;right:24px;top:20px;width:8px;height:76px;border-radius:4px;background:rgba(255,255,255,.88)}
+.bk-rim{position:absolute;right:42px;top:58px;width:56px;height:5px;border-radius:3px;background:#ff7a1a;z-index:2}
+.bk-net{position:absolute;right:46px;top:63px;width:48px;height:34px;z-index:4;clip-path:polygon(0 0,100% 0,82% 100%,18% 100%);background:repeating-linear-gradient(45deg,rgba(255,255,255,.55) 0 2px,transparent 2px 7px),repeating-linear-gradient(-45deg,rgba(255,255,255,.55) 0 2px,transparent 2px 7px);transform-origin:top}
+.bk-net.swish{animation:swish .5s ease}
+@keyframes swish{0%{transform:scaleY(1)}35%{transform:scaleY(1.45) scaleX(.9)}70%{transform:scaleY(.9)}100%{transform:none}}
+.bk-rim.hit{animation:rimhit .35s}
+@keyframes rimhit{0%,100%{transform:none}30%{transform:translateY(4px)}60%{transform:translateY(-2px)}}
+.ft-goal{position:absolute;left:15%;right:15%;top:14px;height:96px;border:4px solid #fff;border-bottom:0;border-radius:6px 6px 0 0;background:repeating-linear-gradient(45deg,rgba(255,255,255,.18) 0 2px,transparent 2px 9px),repeating-linear-gradient(-45deg,rgba(255,255,255,.18) 0 2px,transparent 2px 9px);transition:background-color .2s}
+.ft-goal.flash{animation:gflash .7s}
+@keyframes gflash{0%,100%{background-color:transparent}30%{background-color:rgba(46,204,113,.4)}}
+.ft-goal.save{animation:gsave .5s}
+@keyframes gsave{0%,100%{background-color:transparent}30%{background-color:rgba(255,84,104,.35)}}
+.dnum{position:absolute;left:0;right:0;bottom:6px;text-align:center;font-weight:800;font-size:15px;color:var(--muted);z-index:3}
 
 /* ---------- апгрейдер ---------- */
 .uwheel{position:relative;width:270px;height:270px;margin:4px auto 18px;transition:filter .4s}
@@ -117,10 +131,9 @@ input[type=range]{padding:0;height:30px;background:none;border:0;accent-color:va
 .board{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
 .cell{aspect-ratio:1;border-radius:14px;background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);font-size:26px;display:flex;align-items:center;justify-content:center;transition:transform .1s}
 .cell:active:not(:disabled){transform:scale(.9)}
-.cell.load{animation:pulse .5s infinite}
-@keyframes pulse{50%{opacity:.5;transform:scale(.92)}}
+.cell.load{opacity:.55;transform:scale(.94)}
 .cell.open{background:rgba(46,204,113,.17);border-color:rgba(46,204,113,.55)}
-.cell.new{animation:flip .3s ease}
+.cell.new{animation:flip .25s ease}
 @keyframes flip{0%{transform:rotateY(90deg) scale(.8)}100%{transform:none}}
 .cell.mine{background:rgba(255,84,104,.13);border-color:rgba(255,84,104,.4)}
 .cell.hit{background:rgba(255,84,104,.42);animation:shake .4s}
@@ -187,6 +200,7 @@ const $ = s => document.querySelector(s);
 const fmt = n => Number(n).toLocaleString('ru-RU').replace(/\u00a0/g, ' ');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rnd = n => (Math.random() * n) | 0;
 const hapNote = t => { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
 const hapTap = () => { try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {} };
 
@@ -234,10 +248,9 @@ function toast(msg) {
 const S = {
   me: null, cfg: null, tab: 'games', game: null,
   bet: 50, mDiff: 3, upPct: 50,
-  mines: null, minesEnd: null, newCell: -1,
+  mines: null, minesEnd: null,
   online: 0, total: 0, daily: null
 };
-const EMO = {basket: '🏀', football: '⚽', dice: '🎲'};
 let busy = false, pingStarted = false, AUTH_MODE = 'login';
 
 /* ---------- анимации ---------- */
@@ -268,9 +281,9 @@ function confetti() {
   const c = $('#fx'), ctx = c.getContext('2d');
   c.width = innerWidth; c.height = innerHeight;
   const cols = ['#ffc24b', '#5b8cff', '#8b5cff', '#2ecc71', '#ff5468'];
-  const ps = Array.from({length: 80}, () => ({
+  const ps = Array.from({length: 60}, () => ({
     x: innerWidth / 2, y: innerHeight * 0.45, vx: (Math.random() - .5) * 13, vy: -Math.random() * 13 - 3,
-    s: 5 + Math.random() * 5, c: cols[(Math.random() * cols.length) | 0], r: Math.random() * 6, vr: (Math.random() - .5) * .4
+    s: 5 + Math.random() * 5, c: cols[rnd(cols.length)], r: Math.random() * 6, vr: (Math.random() - .5) * .4
   }));
   let f = 0;
   (function loop() {
@@ -280,7 +293,7 @@ function confetti() {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
       ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s * .6); ctx.restore();
     });
-    if (++f < 90) requestAnimationFrame(loop); else ctx.clearRect(0, 0, c.width, c.height);
+    if (++f < 80) requestAnimationFrame(loop); else ctx.clearRect(0, 0, c.width, c.height);
   })();
 }
 
@@ -346,9 +359,9 @@ async function logout() {
 }
 
 /* ---------- навигация ---------- */
-function setView(html) {
+function setView(html, still) {
   const m = $('#main');
-  m.innerHTML = `<div class="view">${html}</div>`;
+  m.innerHTML = `<div class="view${still ? ' still' : ''}">${html}</div>`;
   m.scrollTop = 0;
 }
 
@@ -367,7 +380,7 @@ async function guard(fn) {
     hapNote('error');
     toast(e.message || 'Ошибка');
     if (S.me && (e.code === 'no_game' || e.code === 'active')) { try { await refreshMines(); } catch (_) {} }
-    if (S.me && S.game === 'mines') document.querySelectorAll('.cell.load').forEach(c => c.classList.remove('load'));
+    document.querySelectorAll('.cell.load').forEach(c => c.classList.remove('load'));
   }
   finally { busy = false; }
 }
@@ -471,31 +484,123 @@ function applyChip(val) {
   hapTap();
 }
 
+/* ---------- арены: движок анимаций ---------- */
+function place(el, x, y, rot = 0, sc = 1) {
+  el.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%) rotate(${rot}deg) scale(${sc})`;
+}
+// полёт по дуге: a -> b за ms, h — высота дуги, r — [угол0, угол1], s — [масштаб0, масштаб1]
+function fly(el, a, b, ms, h = 0, r = [0, 0], s = [1, 1]) {
+  return new Promise(done => {
+    const t0 = performance.now();
+    (function f(t) {
+      const p = Math.min(1, (t - t0) / ms);
+      place(el, a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p - 4 * h * p * (1 - p),
+        r[0] + (r[1] - r[0]) * p, s[0] + (s[1] - s[0]) * p);
+      if (p < 1) requestAnimationFrame(f); else done();
+    })(t0);
+  });
+}
+const DICE = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+
+function arenaHtml(key) {
+  if (key === 'basket') return `<div class="floor"></div><div class="bk-board"></div><div class="bk-rim" id="rim"></div><div class="bk-net" id="net"></div><div class="e" id="pb" style="font-size:46px">🏀</div>`;
+  if (key === 'football') return `<div class="floor"></div><div class="ft-goal" id="goal"></div><div class="e" id="kp" style="font-size:46px">🧤</div><div class="e" id="pb" style="font-size:40px">⚽</div>`;
+  return `<div class="floor"></div><div class="e" id="die" style="font-size:96px">🎲</div><div class="dnum" id="dnum"></div>`;
+}
+
+function arenaReset(key) {
+  const ar = $('#arena');
+  ar.className = 'arena a-' + (key === 'football' ? 'foot' : key);
+  ar.innerHTML = arenaHtml(key);
+  const W = ar.clientWidth;
+  if (key === 'basket') place($('#pb'), 44, 160);
+  else if (key === 'football') { place($('#pb'), W / 2, 168); place($('#kp'), W / 2, 76); }
+  else place($('#die'), W / 2, 100);
+  return W;
+}
+
+async function animBasket(win, W) {
+  const ball = $('#pb'), hx = W - 70, hy = 62;
+  await fly(ball, [44, 160], [hx - 6, hy - 6], 800, 95, [0, 540]);
+  if (win) {
+    $('#net').classList.add('swish');
+    await fly(ball, [hx - 6, hy - 6], [hx - 6, 152], 420, 0, [540, 620], [1, .9]);
+  } else {
+    $('#rim').classList.add('hit');
+    await fly(ball, [hx - 6, hy - 6], [hx - 80, 150], 650, 50, [540, 300]);
+  }
+}
+
+async function animFootball(win, W) {
+  const ball = $('#pb'), kp = $('#kp'), goal = $('#goal');
+  const s = Math.random() < .5 ? -1 : 1;
+  const sx = W / 2 + s * W * .27;
+  if (win) {
+    await Promise.all([
+      fly(ball, [W / 2, 168], [sx, 60], 560, 30, [0, 720], [1, .75]),
+      fly(kp, [W / 2, 76], [W / 2 - s * W * .2, 94], 520, 0, [0, -s * 65])
+    ]);
+    goal.classList.add('flash');
+    await fly(ball, [sx, 60], [sx, 74], 200, 0, [720, 760], [.75, .7]);
+  } else {
+    await Promise.all([
+      fly(ball, [W / 2, 168], [W / 2 + s * W * .2, 74], 560, 20, [0, 720], [1, .85]),
+      fly(kp, [W / 2, 76], [W / 2 + s * W * .22, 70], 520, 0, [0, s * 65])
+    ]);
+    goal.classList.add('save');
+    await fly(ball, [W / 2 + s * W * .2, 74], [W / 2 + s * W * .32, 160], 500, 40, [720, 400], [.85, 1]);
+  }
+}
+
+async function animDice(win, W) {
+  const die = $('#die');
+  const final = win ? 3 + rnd(3) : rnd(3);
+  const t0 = performance.now();
+  let last = 0;
+  await new Promise(done => {
+    (function f(t) {
+      const p = (t - t0) / 1000;
+      if (p >= 1) return done();
+      if (t - last > 70) { die.textContent = DICE[rnd(6)]; last = t; }
+      place(die, W / 2 + Math.sin(p * 9) * 30 * (1 - p), 100 - Math.abs(Math.sin(p * Math.PI * 3)) * 62 * (1 - p), p * 720, 1);
+      requestAnimationFrame(f);
+    })(t0);
+  });
+  die.textContent = DICE[final];
+  await fly(die, [W / 2, 100], [W / 2, 100], 260, 18, [0, 0], [1.2, 1]);
+  const dn = $('#dnum'); if (dn) dn.textContent = 'Выпало: ' + (final + 1);
+}
+
 /* ---------- мгновенные игры ---------- */
 function renderInstant(key) {
   const g = S.cfg.games[key];
   const title = g.title.replace(/^\S+\s/, '');
   setView(`
     <div class="top"><button class="back" data-act="back">‹</button><h2>${esc(title)}</h2></div>
-    <div class="stage"><div class="orb"><div class="ball" id="ball">${EMO[key] || '🎲'}</div></div></div>
+    <div class="arena" id="arena"></div>
     <div class="info"><div><b>${Math.round(g.chance * 100)}%</b><span>шанс победы</span></div><div><b>x${g.mult}</b><span>выигрыш</span></div></div>
     <div class="meter"><i style="width:${Math.round(g.chance * 100)}%"></i></div>
     ${betControl(g.mult)}
     <button class="btn primary" data-act="play">Играть</button>
     <div class="res" id="res"></div>`);
+  arenaReset(key);
 }
 
 async function playInstant() {
   const key = S.game;
   const bet = readBet();
   if (!bet) return;
-  const ball = $('#ball'), res = $('#res');
-  res.className = 'res';
-  ball.className = 'ball spin';
-  const [d] = await Promise.all([api('instant', {key, bet}), sleep(600)]);
+  $('#res').className = 'res';
+  const W = arenaReset(key);
+  const [d] = await Promise.all([api('instant', {key, bet}), sleep(200)]);
+  if (S.game !== key || !$('#arena')) { setBalance(d.balance); return; }
+  if (key === 'basket') await animBasket(d.win, W);
+  else if (key === 'football') await animFootball(d.win, W);
+  else await animDice(d.win, W);
   setBalance(d.balance);
-  if (S.game !== key || !$('#ball')) return;
-  ball.className = 'ball ' + (d.win ? 'win' : 'lose');
+  const ar = $('#arena'), res = $('#res');
+  if (!ar || !res || S.game !== key) return;
+  ar.classList.add(d.win ? 'win' : 'lose');
   res.className = 'res ' + (d.win ? 'win' : 'lose');
   res.innerHTML = d.win ? `🏆 Победа! <b>+${fmt(d.payout - d.bet)}</b> 🪙` : `💀 Проигрыш <b>−${fmt(d.bet)}</b> 🪙`;
   if (d.win) confetti();
@@ -563,7 +668,6 @@ async function playUpgrade() {
   const wheel = $('#uw'), res = $('#res');
   res.className = 'res';
   wheel.classList.remove('win', 'lose');
-  // крутим сразу, не дожидаясь сервера
   let spinning = true, last = performance.now();
   (function loop(t) {
     if (!spinning) return;
@@ -576,11 +680,10 @@ async function playUpgrade() {
   catch (e) { spinning = false; cancelAnimationFrame(upRaf); throw e; }
   spinning = false;
   cancelAnimationFrame(upRaf);
-  // плавно тормозим на выпавшем числе
   const target = d.roll / 10000 * 360;
   let delta = target - (upAngle % 360);
   if (delta < 0) delta += 360;
-  const total = delta + 360 * 4, from = upAngle, dur = 3400;
+  const total = delta + 360 * 3, from = upAngle, dur = 2600;
   await new Promise(done => {
     const t0 = performance.now();
     (function step(t) {
@@ -624,7 +727,7 @@ function renderMines() {
     <div class="stage"><div class="orb"><div class="ball">💣</div></div></div>
     <div class="card"><label>Сложность · бонус к иксам +${S.cfg.mines_buff}%</label><div class="chips" style="margin:0">${levels}</div></div>
     ${betControl(0)}
-    <button class="btn primary" data-act="mstart">Начать игру</button>`);
+    <button class="btn primary" data-act="mstart">Начать игру</button>`, true);
 }
 
 function boardHtml(opened, fin) {
@@ -635,7 +738,7 @@ function boardHtml(opened, fin) {
       dis = 'disabled';
       if (fin.mines.includes(i)) { cls += ' mine' + (i === fin.hit ? ' hit' : ''); txt = i === fin.hit ? '💥' : '💣'; }
       else if (opened.includes(i)) { cls += ' open'; txt = '💎'; }
-    } else if (opened.includes(i)) { cls += ' open' + (i === S.newCell ? ' new' : ''); txt = '💎'; dis = 'disabled'; }
+    } else if (opened.includes(i)) { cls += ' open'; txt = '💎'; dis = 'disabled'; }
     h += `<button class="${cls}" data-cell="${i}" ${dis}>${txt}</button>`;
   }
   return `<div class="board">${h}</div>`;
@@ -643,17 +746,27 @@ function boardHtml(opened, fin) {
 
 function renderMinesPlay() {
   const g = S.mines;
-  const has = g.opened.length > 0;
   setView(`
     <div class="top"><h2>💣 Мины · ${g.diff}</h2></div>
     <div class="info">
       <div><b>${fmt(g.bet)}</b><span>ставка</span></div>
-      <div><b>x${g.mult.toFixed(2)}</b><span>множитель</span></div>
-      <div><b>${has ? fmt(g.payout) : '—'}</b><span>забрать</span></div>
+      <div><b id="mMult"></b><span>множитель</span></div>
+      <div><b id="mPay"></b><span>забрать</span></div>
     </div>
     ${boardHtml(g.opened, null)}
-    <button class="btn gold" data-act="mcash" ${has ? '' : 'disabled'}>${has ? `💰 Забрать ${fmt(g.payout)}` : 'Открой клетку'}</button>`);
-  S.newCell = -1;
+    <button class="btn gold" id="mCash" data-act="mcash"></button>`, true);
+  liveMines();
+}
+
+function liveMines() {
+  const g = S.mines;
+  if (!g || !$('#mMult')) return;
+  const has = g.opened.length > 0;
+  $('#mMult').textContent = 'x' + g.mult.toFixed(2);
+  $('#mPay').textContent = has ? fmt(g.payout) : '—';
+  const b = $('#mCash');
+  b.disabled = !has;
+  b.textContent = has ? `💰 Забрать ${fmt(g.payout)}` : 'Открой клетку';
 }
 
 function renderMinesEnd() {
@@ -665,7 +778,7 @@ function renderMinesEnd() {
     <div class="top"><button class="back" data-act="back">‹</button><h2>Мины</h2></div>
     ${banner}
     ${boardHtml(e.opened, {mines: e.mines, hit: e.hit})}
-    <button class="btn primary" data-act="mretry">Играть снова</button>`);
+    <button class="btn primary" data-act="mretry">Играть снова</button>`, true);
 }
 
 async function minesStart() {
@@ -681,16 +794,19 @@ async function minesStart() {
 async function minesOpen(idx) {
   const d = await api('mines/open', {idx});
   if (d.status === 'safe' || d.status === 'dup') {
-    S.mines = d.game; S.newCell = idx; hapTap();
-  } else {
-    S.mines = null;
-    setBalance(d.balance);
-    S.minesEnd = d.status === 'boom'
-      ? {type: 'boom', bet: d.bet, mines: d.mines, opened: d.opened, hit: d.hit}
-      : {type: 'win', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
-    hapNote(d.status === 'boom' ? 'error' : 'success');
-    if (d.status === 'win') confetti();
+    S.mines = d.game; hapTap();
+    const c = document.querySelector(`.cell[data-cell="${idx}"]`);
+    if (c) { c.className = 'cell open new'; c.textContent = '💎'; c.disabled = true; }
+    liveMines();
+    return;
   }
+  S.mines = null;
+  setBalance(d.balance);
+  S.minesEnd = d.status === 'boom'
+    ? {type: 'boom', bet: d.bet, mines: d.mines, opened: d.opened, hit: d.hit}
+    : {type: 'win', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
+  hapNote(d.status === 'boom' ? 'error' : 'success');
+  if (d.status === 'win') confetti();
   renderMines();
 }
 
@@ -711,7 +827,7 @@ async function renderTop() {
     const medals = ['🥇', '🥈', '🥉'];
     const t = d.top;
     let html = `<div class="top"><h2>🏆 Таблица лидеров</h2></div>`;
-    if (!t.length) html += '<div class="hello">Пока никого нет</div>';
+    if (!t.length) html += '<div class="hello">Пока никого нет — стань первым!</div>';
     else if (t.length >= 3) {
       const pd = (r, i, cls) => `<div class="pd ${cls} ${r.me ? 'me' : ''}"><div class="m">${medals[i]}</div>
         <div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
@@ -736,7 +852,7 @@ function renderProfile() {
     <div class="prof">
       <div class="av">${esc((n[0] || '🪙').toUpperCase())}</div>
       <b style="font-size:19px">${esc(n)}</b>
-      <small>${u.username ? '@' + esc(u.username) : 'без username'} · ID ${u.id}</small>
+      <small>${u.username ? '@' + esc(u.username) : 'без username'} · ID ${esc(u.display_id)}</small>
     </div>
     <div class="stats">
       <div class="stat"><span>Баланс</span><b>${fmt(u.balance)} 🪙</b></div>
@@ -747,7 +863,7 @@ function renderProfile() {
     <div class="card"><label>Промокод</label>
       <div class="pbox"><input id="promo" placeholder="КОД" autocomplete="off" autocapitalize="characters"><button class="btn primary" data-act="promo">ОК</button></div>
     </div>
-    ${S.me.is_admin && INIT ? '<button class="btn gold" data-act="admin" style="margin-bottom:10px">💀 Админ-панель</button>' : ''}
+    ${S.me.is_admin ? '<button class="btn gold" data-act="admin" style="margin-bottom:10px">💀 Админ-панель</button>' : ''}
     <button class="btn" data-act="support" style="margin-bottom:10px">🆘 Поддержка</button>
     ${INIT ? '' : '<button class="btn" data-act="logout">🚪 Выйти из аккаунта</button>'}`);
 }
@@ -802,7 +918,8 @@ document.addEventListener('click', e => {
     return;
   }
   if (t.dataset.cell !== undefined) {
-    if (!busy) t.classList.add('load');
+    if (busy) return;
+    t.classList.add('load');
     return guard(() => minesOpen(parseInt(t.dataset.cell, 10)));
   }
 
@@ -836,7 +953,7 @@ async function boot() {
   renderTab();
   if (!pingStarted) {
     pingStarted = true;
-    setInterval(pingLoop, 20000);
+    setInterval(pingLoop, 25000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pingLoop(); });
   }
 }
