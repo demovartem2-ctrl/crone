@@ -73,23 +73,21 @@ const INIT = (tg && tg.initData) || '';
 if (INIT) { try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setBackgroundColor('#0b0d12'); } catch (e) {} }
 const TGUSER = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
 const RAWID = TGUSER ? TGUSER.id : '';          // ID, который прислал Telegram в мини-приложение
-let TOKEN = '';
-try { TOKEN = localStorage.getItem('token') || ''; } catch (e) {}
 const $ = s => document.querySelector(s);
 const val = id => ($('#' + id).value || '').trim();
 const fmt = n => Number(n).toLocaleString('ru-RU').replace(/\u00a0/g, ' ');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 const ERR = {
-  forbidden: 'Доступ только для админов', auth: 'Сессия устарела — закрой и открой панель заново', banned: 'Ты забанен',
+  forbidden: 'Доступ только у администратора', auth: 'Сессия устарела — закрой и открой панель заново', banned: 'Ты забанен',
   not_found: 'Игрок не найден в базе', bad_amount: 'Введи целое число больше 0', is_admin: 'Нельзя банить админа',
   exists: 'Такой промокод уже есть', bad_name: 'Название: без пробелов, до 32 символов',
-  bad_request: 'Неверные данные', protected: 'Этого админа снять нельзя', server: 'Ошибка сервера'
+  bad_request: 'Неверные данные', server: 'Ошибка сервера'
 };
 
 function hdrs() {
   const h = {'Content-Type': 'application/json'};
-  if (INIT) h['X-Init-Data'] = INIT; else if (TOKEN) h['X-Token'] = TOKEN;
+  if (INIT) h['X-Init-Data'] = INIT;
   return h;
 }
 
@@ -160,7 +158,7 @@ function render() {
 
   <div class="card"><h3>👤 Игрок</h3>
     <label>ID или @username</label>
-    <input id="t" autocomplete="off" autocapitalize="off" placeholder="например 123456789 или @name">
+    <input id="t" autocomplete="off" autocapitalize="off" placeholder="например 26 или @name">
     <div class="row"><button class="btn p" data-act="find">Найти</button></div>
     <div class="prof" id="prof"></div>
     <div id="acts" style="display:none">
@@ -184,17 +182,12 @@ function render() {
   </div>
 
   <div class="card"><h3>✉️ Рассылка</h3>
-    <textarea id="bc" placeholder="Текст сообщения (только Telegram-игрокам)"></textarea>
+    <textarea id="bc" placeholder="Текст сообщения (всем игрокам)"></textarea>
     <div class="row"><button class="btn p" data-act="broadcast">Отправить всем</button></div>
   </div>
 
-  <div class="card"><h3>👑 Админы</h3>
-    <label>ID или @username</label><input id="gt" autocomplete="off" autocapitalize="off">
-    <div class="row"><button class="btn g" data-act="grant">Выдать админку</button><button class="btn r" data-act="revoke">Снять</button></div>
-  </div>
-
   <div class="card danger"><h3>💣 Опасная зона</h3>
-    <label>Чтобы снести ВСЮ базу (кроме аккаунтов админов), введи WIPE</label><input id="wp" autocapitalize="characters" autocomplete="off">
+    <label>Чтобы снести ВСЮ базу (кроме админа), введи WIPE</label><input id="wp" autocapitalize="characters" autocomplete="off">
     <div class="row"><button class="btn r" data-act="wipe">Снести БД</button></div>
   </div>`;
   $('#back').onclick = () => { location.href = '/' + location.hash; };
@@ -204,7 +197,7 @@ function render() {
 async function loadStats() {
   const d = await api('stats');
   $('#stats').innerHTML = [['👥', 'Всего', d.total], ['🟢', 'Онлайн', d.online], ['🪙', 'В обороте', d.money],
-    ['✈️', 'Telegram', d.tg], ['🌐', 'Веб', d.web], ['🚫', 'Баны', d.banned]]
+    ['✈️', 'Игроки', d.tg], ['🚫', 'Баны', d.banned]]
     .map(x => `<div class="st"><b>${x[0]} ${fmt(x[2])}</b><span>${x[1]}</span></div>`).join('');
 }
 
@@ -219,7 +212,7 @@ function showProfile(p) {
   cur = p.id;
   const pr = $('#prof');
   pr.style.display = 'block';
-  pr.innerHTML = `${p.username ? '@' + esc(p.username) : 'без username'} <span class="tag">${p.kind === 'tg' ? 'Telegram' : 'Веб'}</span>
+  pr.innerHTML = `${p.username ? '@' + esc(p.username) : 'без username'}
     ${p.admin ? '<span class="tag ok">админ</span>' : ''} ${p.banned ? '<span class="tag bad">бан' + (p.until ? ' до ' + esc(p.until) : '') + '</span>' : ''}<br>
     🆔 <b>${esc(p.display_id)}</b><br>🪙 Баланс: <b>${fmt(p.balance)}</b><br>🎲 Поставлено: <b>${fmt(p.spent)}</b><br>📅 ${esc(p.registered || '—')}`;
   $('#acts').style.display = 'block';
@@ -259,8 +252,6 @@ document.addEventListener('click', e => {
       if (!await ask('Отправить рассылку всем?')) return;
       const d = await api('broadcast', {text: $('#bc').value}); toast(`🚀 Запущено на ${d.count} игроков`); $('#bc').value = ''; return;
     }
-    if (a === 'grant') { await api('grant', {target: val('gt')}); return toast('👑 Админка выдана'); }
-    if (a === 'revoke') { if (!await ask('Снять админку?')) return; await api('revoke', {target: val('gt')}); return toast('✅ Админка снята'); }
     if (a === 'wipe') {
       if (val('wp') !== 'WIPE') return toast('Введи WIPE');
       if (!await ask('Точно снести ВСЮ базу? Это необратимо!')) return;
@@ -271,7 +262,7 @@ document.addEventListener('click', e => {
 });
 
 (async function init() {
-  if (!INIT && !TOKEN) { $('#root').innerHTML = '<div class="hello">Войди в аккаунт в игре, затем открой админ-панель 🤖</div>'; return; }
+  if (!INIT) { $('#root').innerHTML = '<div class="hello">Открой админ-панель кнопкой из чата с ботом 🤖</div>'; return; }
   try {
     const st = await api('stats');
     MYID = st.me;                       // настоящий ID, как его видит сервер
@@ -284,9 +275,8 @@ document.addEventListener('click', e => {
       const w = await whoami();
       const raw = RAWID ? `<br>Telegram прислал в приложение ID <code>${esc(RAWID)}</code>` : '';
       extra = w
-        ? `<br><br>Сервер видит тебя как ID <code>${esc(w.display_id)}</code> (${w.kind === 'tg' ? 'Telegram' : 'веб-аккаунт'})${raw}
-           <br><br>Если это не твой ID, закрой приложение, напиши боту /start и открой «Админ-панель» кнопкой из чата.
-           <br>Бот скажет твой настоящий ID по команде /id.`
+        ? `<br><br>Сервер видит тебя как ID <code>${esc(w.display_id)}</code>${raw}
+           <br><br>Панель доступна только аккаунту @sardelka. Закрой приложение, напиши боту /start и открой «Админ-панель» кнопкой из чата.`
         : '';
     }
     $('#root').innerHTML = `<div class="hello">${esc(e.message)}${extra}</div>`;
