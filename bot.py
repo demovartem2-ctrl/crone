@@ -1299,8 +1299,7 @@ async def index_page(request: web.Request):
 def build_web_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index_page)
-    app.router.add_get("/healthcheck", healthcheck)
-    app.router.add_head("/healthcheck", healthcheck)
+    app.router.add_get("/healthcheck", healthcheck) 
     app.router.add_post("/api/auth/register", auth_register)
     app.router.add_post("/api/auth/login", auth_login)
     app.router.add_post("/api/auth/logout", auth_logout)
