@@ -1,0 +1,1358 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Кроны</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{
+  --bg:#0b0d12;--card:#151922;--card2:#1c212c;--line:#262c39;
+  --text:#f4f6fb;--muted:#8b93a7;--accent:#5b8cff;--accent2:#8b5cff;
+  --ok:#2ecc71;--bad:#ff5468;--gold:#ffc24b;--r:20px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;
+  background:radial-gradient(520px 320px at 90% -5%,rgba(139,92,255,.22),transparent 70%),
+             radial-gradient(480px 300px at -10% 8%,rgba(91,140,255,.18),transparent 70%)}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+#app{position:relative;display:flex;flex-direction:column;height:100%;max-width:520px;margin:0 auto}
+
+/* ---------- шапка ---------- */
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 16px 6px}
+.who{display:flex;align-items:center;gap:10px;min-width:0}
+.av{width:42px;height:42px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
+  font-weight:800;font-size:18px;background:linear-gradient(135deg,var(--accent),var(--accent2));
+  box-shadow:0 4px 16px rgba(91,140,255,.35)}
+.who .t{min-width:0}
+.who b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.onl{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;position:relative}
+.dot::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:var(--ok);opacity:.4;animation:ping 1.8s infinite}
+@keyframes ping{0%{transform:scale(.6);opacity:.55}100%{transform:scale(1.8);opacity:0}}
+.bal{flex:none;background:rgba(255,194,75,.1);border:1px solid rgba(255,194,75,.35);border-radius:999px;
+  padding:8px 14px;font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums}
+.bal::before{content:"🪙 "}
+
+main{flex:1;overflow-y:auto;padding:10px 16px 96px;-webkit-overflow-scrolling:touch}
+.view{animation:enter .3s ease both}
+@keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+/* ---------- нижняя навигация ---------- */
+nav{position:absolute;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:4px;padding:6px;
+  background:rgba(21,25,34,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(0,0,0,.45);z-index:5}
+nav button{flex:1;padding:9px 0 7px;border-radius:16px;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:1px;font-size:20px;transition:.2s}
+nav button span{font-size:11px;font-weight:600}
+nav button.on{color:var(--text);background:linear-gradient(135deg,rgba(91,140,255,.32),rgba(139,92,255,.32))}
+
+h2{margin:0;font-size:21px}
+.top{display:flex;align-items:center;gap:10px;margin:4px 0 14px}
+.back{width:38px;height:38px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:22px;line-height:1}
+
+/* ---------- hero ---------- */
+.hero{position:relative;overflow:hidden;border-radius:24px;padding:20px;margin-bottom:16px;
+  background:linear-gradient(135deg,#3b5bff 0%,#7a4dff 55%,#c04dff 100%);box-shadow:0 14px 34px rgba(91,92,255,.35)}
+.hero::before,.hero::after{content:"";position:absolute;border-radius:50%;background:rgba(255,255,255,.12)}
+.hero::before{width:180px;height:180px;right:-50px;top:-70px}
+.hero::after{width:110px;height:110px;right:50px;bottom:-60px;background:rgba(255,255,255,.08)}
+.hero small{display:block;opacity:.85;font-size:13px;font-weight:600;letter-spacing:.3px}
+.hero .num{font-size:38px;font-weight:800;margin:2px 0 12px;font-variant-numeric:tabular-nums;position:relative}
+.hero .num i{font-style:normal;font-size:30px}
+.hero .meta{display:flex;gap:8px;position:relative;flex-wrap:wrap}
+.pill{background:rgba(255,255,255,.18);border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+
+.sec{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.6px;text-transform:uppercase;margin:4px 2px 10px}
+
+/* ---------- карточки игр ---------- */
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.gcard{position:relative;overflow:hidden;border-radius:var(--r);padding:16px;text-align:left;min-height:150px;
+  display:flex;flex-direction:column;justify-content:flex-end;gap:2px;border:1px solid rgba(255,255,255,.08);
+  transition:transform .15s}
+.gcard:active{transform:scale(.97)}
+.gcard .e{position:absolute;top:10px;right:12px;font-size:54px;filter:drop-shadow(0 6px 10px rgba(0,0,0,.35));animation:float 3.2s ease-in-out infinite}
+.gcard:nth-child(2) .e{animation-delay:-.8s}.gcard:nth-child(3) .e{animation-delay:-1.6s}.gcard:nth-child(4) .e{animation-delay:-2.4s}
+@keyframes float{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-8px) rotate(4deg)}}
+.gcard b{font-size:18px;position:relative}
+.gcard small{font-size:12.5px;opacity:.9;position:relative}
+.gcard .badge{align-self:flex-start;background:rgba(0,0,0,.28);border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:700;margin-bottom:6px;position:relative}
+.g-mines{background:linear-gradient(150deg,#7c3aed,#db2777)}
+.g-up{background:linear-gradient(150deg,#059669,#0891b2)}
+.g-basket{background:linear-gradient(150deg,#ea580c,#d97706)}
+.g-foot{background:linear-gradient(150deg,#2563eb,#4f46e5)}
+
+/* ---------- общие блоки ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px}
+.stage{display:flex;justify-content:center;align-items:center;margin:2px 0 14px}
+.orb{width:128px;height:128px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.14),rgba(255,255,255,.02) 60%);
+  border:1px solid var(--line);box-shadow:0 0 50px rgba(91,140,255,.22)}
+.ball{font-size:68px;transition:transform .2s}
+.ball.spin{animation:spin .75s ease-in-out}
+.ball.win{animation:pop .5s ease}
+.ball.lose{filter:grayscale(.8);opacity:.7}
+@keyframes spin{0%{transform:translateY(0) rotate(0)}40%{transform:translateY(-30px) rotate(360deg)}100%{transform:translateY(0) rotate(720deg)}}
+@keyframes pop{0%{transform:scale(1)}50%{transform:scale(1.35)}100%{transform:scale(1)}}
+.info{display:flex;gap:10px;margin-bottom:12px}
+.info div{flex:1;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:11px 6px;text-align:center}
+.info b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.info span{font-size:12px;color:var(--muted)}
+.meter{height:8px;border-radius:99px;background:var(--card2);overflow:hidden;margin:-2px 0 14px}
+.meter i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:99px}
+.seg{display:flex;gap:8px;margin-bottom:12px}
+.seg button{flex:1;padding:11px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-weight:700;transition:.15s}
+.seg button.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent}
+label{display:block;color:var(--muted);font-size:13px;font-weight:600;margin-bottom:8px}
+input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:14px;color:var(--text);
+  padding:13px 14px;font-size:20px;font-weight:700;outline:none;transition:border-color .15s}
+input:focus{border-color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.chip{padding:8px 14px;border-radius:999px;background:var(--card2);border:1px solid var(--line);font-weight:700;font-size:14px;transition:.15s}
+.chip:active{transform:scale(.94)}
+.chip.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent}
+.pot{margin-top:10px;font-size:13.5px;color:var(--muted)}
+.pot b{color:var(--ok)}
+.btn{display:block;width:100%;padding:16px;border-radius:16px;font-weight:800;font-size:17px;background:var(--card2);border:1px solid var(--line);transition:transform .12s}
+.btn:active:not(:disabled){transform:scale(.98)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:0;box-shadow:0 8px 22px rgba(91,110,255,.35)}
+.btn.gold{background:linear-gradient(135deg,#ffc24b,#ff8f3d);color:#2a1700;border:0;box-shadow:0 8px 22px rgba(255,160,60,.3)}
+.btn:disabled{opacity:.45}
+.res{margin-top:14px;padding:15px;border-radius:16px;text-align:center;font-size:17px;display:none}
+.res.win{display:block;background:rgba(46,204,113,.13);border:1px solid rgba(46,204,113,.5);animation:enter .3s}
+.res.lose{display:block;background:rgba(255,84,104,.11);border:1px solid rgba(255,84,104,.45);animation:enter .3s}
+
+/* ---------- мины ---------- */
+.board{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+.cell{aspect-ratio:1;border-radius:14px;background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);
+  font-size:26px;display:flex;align-items:center;justify-content:center;transition:transform .1s}
+.cell:active:not(:disabled){transform:scale(.9)}
+.cell.open{background:rgba(46,204,113,.17);border-color:rgba(46,204,113,.55)}
+.cell.new{animation:flip .38s ease}
+@keyframes flip{0%{transform:rotateY(90deg) scale(.8)}100%{transform:none}}
+.cell.mine{background:rgba(255,84,104,.13);border-color:rgba(255,84,104,.4)}
+.cell.hit{background:rgba(255,84,104,.42);animation:shake .4s}
+@keyframes shake{0%,100%{transform:none}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.cell:disabled{cursor:default}
+
+/* ---------- лидеры ---------- */
+.podium{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:10px;align-items:end;margin-bottom:16px}
+.pd{border-radius:18px;padding:12px 6px;text-align:center;border:1px solid var(--line);background:var(--card)}
+.pd .m{font-size:28px}
+.pd .nm{font-size:13px;font-weight:700;margin:4px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pd .b{font-size:12.5px;color:var(--gold);font-weight:800}
+.pd.p1{padding-top:22px;padding-bottom:18px;background:linear-gradient(160deg,rgba(255,194,75,.22),var(--card));border-color:rgba(255,194,75,.5)}
+.pd.p1 .m{font-size:38px}
+.pd.me,.lb.me{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.lb{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:8px}
+.lb .n{width:26px;text-align:center;font-weight:800;color:var(--muted)}
+.lb .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.lb .b{font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums}
+
+/* ---------- профиль ---------- */
+.prof{display:flex;flex-direction:column;align-items:center;text-align:center;padding:8px 0 16px}
+.prof .av{width:78px;height:78px;font-size:34px;margin-bottom:10px}
+.prof small{color:var(--muted)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px}
+.stat span{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.stat b{font-size:18px;font-variant-numeric:tabular-nums}
+.pbox{display:flex;gap:8px}
+.pbox input{font-size:16px}
+.pbox .btn{width:auto;padding:0 20px;font-size:15px}
+.hello{text-align:center;color:var(--muted);padding:60px 16px}
+.spinner{width:30px;height:30px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);margin:0 auto 12px;animation:rot .8s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+#toast{position:fixed;left:50%;bottom:104px;transform:translate(-50%,20px);background:#2b3140;border:1px solid var(--line);
+  padding:11px 18px;border-radius:14px;opacity:0;transition:.25s;pointer-events:none;max-width:86%;text-align:center;z-index:20}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="who">
+      <div class="av" id="av">🪙</div>
+      <div class="t"><b id="hname">Кроны</b><div class="onl" id="honl"><i class="dot"></i><span>…</span></div></div>
+    </div>
+    <div class="bal" id="bal">0</div>
+  </header>
+  <main id="main"><div class="hello"><div class="spinner"></div>Загрузка…</div></main>
+  <nav>
+    <button data-tab="games" class="on">🎮<span>Игры</span></button>
+    <button data-tab="top">🏆<span>Лидеры</span></button>
+    <button data-tab="profile">👤<span>Профиль</span></button>
+  </nav>
+</div>
+<canvas id="fx"></canvas>
+<div id="toast"></div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) {
+  try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setBackgroundColor('#0b0d12'); } catch (e) {}
+}
+const INIT = tg ? tg.initData : '';
+const $ = s => document.querySelector(s);
+const fmt = n => Number(n).toLocaleString('ru-RU').replace(/ /g, ' ');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hapNote = t => { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
+const hapTap = () => { try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {} };
+
+const ERR = {
+  funds: 'Недостаточно крон', banned: 'Ты забанен', auth: 'Сессия устарела — перезапусти приложение через бота',
+  bad_bet: 'Неверная ставка', no_game: 'Игра уже завершена', empty: 'Сначала открой хотя бы одну клетку',
+  active: 'У тебя уже есть активная игра', bad_request: 'Неверный запрос', server: 'Ошибка сервера, попробуй позже'
+};
+
+async function api(path, body = {}) {
+  let r;
+  try {
+    r = await fetch('/api/' + path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Init-Data': INIT},
+      body: JSON.stringify(body)
+    });
+  } catch (e) { throw new Error('Нет связи с сервером'); }
+  let d = {};
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const err = new Error(ERR[d.error] || ERR.server);
+    err.code = d.error;
+    throw err;
+  }
+  return d;
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+
+const S = {
+  me: null, cfg: null, tab: 'games', game: null,
+  bet: 50, mDiff: 3, upMode: 'upsafe',
+  mines: null, minesEnd: null, newCell: -1,
+  online: 0, total: 0
+};
+let busy = false;
+
+/* ---------- анимации ---------- */
+let tweenId = 0;
+function tween(a, b, fn, ms = 550) {
+  const id = ++tweenId;
+  if (a === b) { fn(b); return; }
+  const t0 = performance.now();
+  (function step(t) {
+    if (id !== tweenId) { fn(b); return; }
+    const p = Math.min(1, (t - t0) / ms);
+    fn(Math.round(a + (b - a) * (1 - Math.pow(1 - p, 3))));
+    if (p < 1) requestAnimationFrame(step);
+  })(t0);
+}
+
+function setBalance(n) {
+  const from = S.me.user.balance;
+  S.me.user.balance = n;
+  tween(from, n, v => {
+    $('#bal').textContent = fmt(v);
+    const h = $('#heroBal');
+    if (h) h.textContent = fmt(v);
+  });
+}
+
+function confetti() {
+  const c = $('#fx'), ctx = c.getContext('2d');
+  c.width = innerWidth; c.height = innerHeight;
+  const cols = ['#ffc24b', '#5b8cff', '#8b5cff', '#2ecc71', '#ff5468'];
+  const ps = Array.from({length: 80}, () => ({
+    x: innerWidth / 2, y: innerHeight * 0.45, vx: (Math.random() - .5) * 13, vy: -Math.random() * 13 - 3,
+    s: 5 + Math.random() * 5, c: cols[(Math.random() * cols.length) | 0], r: Math.random() * 6, vr: (Math.random() - .5) * .4
+  }));
+  let f = 0;
+  (function loop() {
+    ctx.clearRect(0, 0, c.width, c.height);
+    ps.forEach(p => {
+      p.vy += .35; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+      ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s * .6); ctx.restore();
+    });
+    if (++f < 90) requestAnimationFrame(loop); else ctx.clearRect(0, 0, c.width, c.height);
+  })();
+}
+
+/* ---------- шапка / онлайн ---------- */
+function userName() {
+  const tu = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+  return (tu && tu.first_name) || (S.me && S.me.user.username) || 'Игрок';
+}
+
+function renderHeader() {
+  const n = userName();
+  $('#hname').textContent = n;
+  $('#av').textContent = (n[0] || '🪙').toUpperCase();
+  $('#honl').innerHTML = `<i class="dot"></i><span>${fmt(S.online)} онлайн</span>`;
+  $('#bal').textContent = fmt(S.me.user.balance);
+}
+
+async function pingLoop() {
+  if (document.hidden || busy || !S.me) return;
+  try {
+    const d = await api('ping');
+    S.online = d.online; S.total = d.total;
+    if (!busy && d.balance !== S.me.user.balance) setBalance(d.balance);
+    $('#honl').innerHTML = `<i class="dot"></i><span>${fmt(S.online)} онлайн</span>`;
+    const t = $('#heroTotal'); if (t) t.textContent = `👥 ${fmt(S.total)} игроков`;
+  } catch (e) { if (e.code === 'auth' || e.code === 'banned') toast(e.message); }
+}
+
+/* ---------- навигация ---------- */
+function setView(html) {
+  const m = $('#main');
+  m.innerHTML = `<div class="view">${html}</div>`;
+  m.scrollTop = 0;
+}
+
+function renderTab() {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  if (S.tab === 'games') renderGames();
+  else if (S.tab === 'top') renderTop();
+  else renderProfile();
+}
+
+async function guard(fn) {
+  if (busy) return;
+  busy = true;
+  try { await fn(); }
+  catch (e) {
+    hapNote('error');
+    toast(e.message || 'Ошибка');
+    if (e.code === 'no_game' || e.code === 'active') { try { await refreshMines(); } catch (_) {} }
+  }
+  finally { busy = false; }
+}
+
+/* ---------- игры: меню ---------- */
+function renderGames() {
+  if (S.game === 'mines') return renderMines();
+  if (S.game === 'upgrader') return renderInstant(S.upMode);
+  if (S.game) return renderInstant(S.game);
+  const g = S.cfg.games;
+  const pc = k => Math.round(g[k].chance * 100);
+  const cards = [
+    {k: 'mines', cls: 'g-mines', e: '💣', t: 'Мины', s: 'Открывай клетки, забирай иксы', b: 'до x24'},
+    {k: 'upgrader', cls: 'g-up', e: '📈', t: 'Апгрейдер', s: 'Почти всегда в плюс', b: `${pc('uprisk')}–${pc('upsafe')}% шанс`},
+    {k: 'basket', cls: 'g-basket', e: '🏀', t: 'Баскетбол', s: 'Бросок на удачу', b: `${pc('basket')}% · x${g.basket.mult}`},
+    {k: 'football', cls: 'g-foot', e: '⚽', t: 'Футбол', s: 'Пенальти, решает случай', b: `${pc('football')}% · x${g.football.mult}`}
+  ];
+  setView(`
+    <div class="hero">
+      <small>ТВОЙ БАЛАНС</small>
+      <div class="num"><span id="heroBal">${fmt(S.me.user.balance)}</span> <i>🪙</i></div>
+      <div class="meta">
+        <span class="pill"><i class="dot"></i> ${fmt(S.online)} онлайн</span>
+        <span class="pill" id="heroTotal">👥 ${fmt(S.total)} игроков</span>
+      </div>
+    </div>
+    <div class="sec">Мини-игры</div>
+    <div class="grid">${cards.map(c => `
+      <button class="gcard ${c.cls}" data-game="${c.k}">
+        <span class="e">${c.e}</span>
+        <span class="badge">${c.b}</span>
+        <b>${c.t}</b><small>${c.s}</small>
+      </button>`).join('')}</div>`);
+}
+
+function betControl(mult) {
+  const chips = S.cfg.presets.map(p => `<button class="chip" data-bet="${p}">${p}</button>`).join('');
+  return `<div class="card"><label>Ставка</label>
+    <input id="bet" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${S.bet}">
+    <div class="chips">${chips}<button class="chip" data-bet="half">½</button><button class="chip" data-bet="x2">×2</button><button class="chip" data-bet="max">MAX</button></div>
+    ${mult ? `<div class="pot">Возможный выигрыш: <b id="pot">+${fmt(Math.floor(S.bet * mult + 1e-9) - S.bet)}</b> 🪙</div>` : ''}</div>`;
+}
+
+function updatePot() {
+  const p = $('#pot');
+  if (!p) return;
+  const key = S.game === 'upgrader' ? S.upMode : S.game;
+  const g = S.cfg.games[key];
+  const v = parseInt(($('#bet').value || '').replace(/\s/g, ''), 10);
+  p.textContent = v > 0 && g ? '+' + fmt(Math.floor(v * g.mult + 1e-9) - v) : '—';
+}
+
+function readBet() {
+  const v = parseInt(($('#bet').value || '').replace(/\s/g, ''), 10);
+  if (!(v >= S.cfg.min_bet)) { toast(`Минимальная ставка — ${S.cfg.min_bet}`); return null; }
+  if (v > S.me.user.balance) { toast(ERR.funds); return null; }
+  S.bet = v;
+  return v;
+}
+
+function applyChip(val) {
+  const inp = $('#bet');
+  if (!inp) return;
+  const cur = parseInt(inp.value, 10) || S.cfg.min_bet;
+  let v;
+  if (val === 'half') v = Math.floor(cur / 2);
+  else if (val === 'x2') v = cur * 2;
+  else if (val === 'max') v = S.me.user.balance;
+  else v = parseInt(val, 10);
+  v = Math.max(S.cfg.min_bet, Math.min(v, Math.max(S.me.user.balance, S.cfg.min_bet)));
+  inp.value = v;
+  updatePot();
+  hapTap();
+}
+
+/* ---------- мгновенные игры ---------- */
+function renderInstant(key) {
+  const g = S.cfg.games[key];
+  const isUp = key === 'upsafe' || key === 'uprisk';
+  const emoji = key === 'basket' ? '🏀' : key === 'football' ? '⚽' : '📈';
+  const title = isUp ? 'Апгрейдер' : g.title.replace(/^\S+\s/, '');
+  const seg = isUp ? `<div class="seg">${['upsafe', 'uprisk'].map(m =>
+    `<button data-mode="${m}" class="${S.upMode === m ? 'on' : ''}">${Math.round(S.cfg.games[m].chance * 100)}% · x${S.cfg.games[m].mult}</button>`).join('')}</div>` : '';
+  setView(`
+    <div class="top"><button class="back" data-act="back">‹</button><h2>${esc(title)}</h2></div>
+    <div class="stage"><div class="orb"><div class="ball" id="ball">${emoji}</div></div></div>
+    ${seg}
+    <div class="info"><div><b>${Math.round(g.chance * 100)}%</b><span>шанс победы</span></div><div><b>x${g.mult}</b><span>выигрыш</span></div></div>
+    <div class="meter"><i style="width:${Math.round(g.chance * 100)}%"></i></div>
+    ${betControl(g.mult)}
+    <button class="btn primary" data-act="play">Играть</button>
+    <div class="res" id="res"></div>`);
+}
+
+async function playInstant() {
+  const key = S.game === 'upgrader' ? S.upMode : S.game;
+  const bet = readBet();
+  if (!bet) return;
+  const ball = $('#ball'), res = $('#res');
+  res.className = 'res';
+  ball.className = 'ball spin';
+  const [d] = await Promise.all([api('instant', {key, bet}), sleep(750)]);
+  setBalance(d.balance);
+  ball.className = 'ball ' + (d.win ? 'win' : 'lose');
+  res.className = 'res ' + (d.win ? 'win' : 'lose');
+  res.innerHTML = d.win
+    ? `🏆 Победа! <b>+${fmt(d.payout - d.bet)}</b> 🪙`
+    : `💀 Проигрыш <b>−${fmt(d.bet)}</b> 🪙`;
+  if (d.win) confetti();
+  hapNote(d.win ? 'success' : 'warning');
+}
+
+/* ---------- мины ---------- */
+async function refreshMines() {
+  const d = await api('mines/state');
+  S.mines = d.game;
+  if (S.game === 'mines') renderMines();
+}
+
+async function openMines() {
+  S.game = 'mines';
+  S.minesEnd = null;
+  setView('<div class="hello"><div class="spinner"></div>Загрузка…</div>');
+  await refreshMines();
+}
+
+function renderMines() {
+  if (S.mines) return renderMinesPlay();
+  if (S.minesEnd) return renderMinesEnd();
+  const levels = S.cfg.mines_levels.map(n =>
+    `<button class="chip ${S.mDiff === n ? 'on' : ''}" data-diff="${n}">${n} ${n === 1 ? 'мина' : n < 5 ? 'мины' : 'мин'}</button>`).join('');
+  setView(`
+    <div class="top"><button class="back" data-act="back">‹</button><h2>Мины</h2></div>
+    <div class="stage"><div class="orb"><div class="ball">💣</div></div></div>
+    <div class="card"><label>Сложность — чем больше мин, тем выше иксы</label><div class="chips" style="margin:0">${levels}</div></div>
+    ${betControl(0)}
+    <button class="btn primary" data-act="mstart">Начать игру</button>`);
+}
+
+function boardHtml(opened, fin) {
+  let h = '';
+  for (let i = 0; i < 25; i++) {
+    let cls = 'cell', txt = '', dis = '';
+    if (fin) {
+      dis = 'disabled';
+      if (fin.mines.includes(i)) { cls += ' mine' + (i === fin.hit ? ' hit' : ''); txt = i === fin.hit ? '💥' : '💣'; }
+      else if (opened.includes(i)) { cls += ' open'; txt = '💎'; }
+    } else if (opened.includes(i)) { cls += ' open' + (i === S.newCell ? ' new' : ''); txt = '💎'; dis = 'disabled'; }
+    h += `<button class="${cls}" data-cell="${i}" ${dis}>${txt}</button>`;
+  }
+  return `<div class="board">${h}</div>`;
+}
+
+function renderMinesPlay() {
+  const g = S.mines;
+  const has = g.opened.length > 0;
+  setView(`
+    <div class="top"><h2>💣 Мины · ${g.diff}</h2></div>
+    <div class="info">
+      <div><b>${fmt(g.bet)}</b><span>ставка</span></div>
+      <div><b>x${g.mult.toFixed(2)}</b><span>множитель</span></div>
+      <div><b>${has ? fmt(g.payout) : '—'}</b><span>забрать</span></div>
+    </div>
+    ${boardHtml(g.opened, null)}
+    <button class="btn gold" data-act="mcash" ${has ? '' : 'disabled'}>${has ? `💰 Забрать ${fmt(g.payout)}` : 'Открой клетку'}</button>`);
+  S.newCell = -1;
+}
+
+function renderMinesEnd() {
+  const e = S.minesEnd;
+  const banner = e.type === 'boom'
+    ? `<div class="res lose" style="display:block;margin:0 0 6px">💥 Бабах! Ставка <b>${fmt(e.bet)}</b> 🪙 сгорела</div>`
+    : `<div class="res win" style="display:block;margin:0 0 6px">${e.type === 'win' ? '🎉 Все клетки открыты! ' : '💰 Забрано '}<b>+${fmt(e.payout)}</b> 🪙</div>`;
+  setView(`
+    <div class="top"><button class="back" data-act="back">‹</button><h2>Мины</h2></div>
+    ${banner}
+    ${boardHtml(e.opened, {mines: e.mines, hit: e.hit})}
+    <button class="btn primary" data-act="mretry">Играть снова</button>`);
+}
+
+async function minesStart() {
+  const bet = readBet();
+  if (!bet) return;
+  const d = await api('mines/start', {diff: S.mDiff, bet});
+  S.mines = d.game;
+  setBalance(d.balance);
+  hapTap();
+  renderMines();
+}
+
+async function minesOpen(idx) {
+  const d = await api('mines/open', {idx});
+  if (d.status === 'safe' || d.status === 'dup') {
+    S.mines = d.game;
+    S.newCell = idx;
+    hapTap();
+  } else {
+    S.mines = null;
+    setBalance(d.balance);
+    S.minesEnd = d.status === 'boom'
+      ? {type: 'boom', bet: d.bet, mines: d.mines, opened: d.opened, hit: d.hit}
+      : {type: 'win', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
+    hapNote(d.status === 'boom' ? 'error' : 'success');
+    if (d.status === 'win') confetti();
+  }
+  renderMines();
+}
+
+async function minesCash() {
+  const d = await api('mines/cashout');
+  S.mines = null;
+  setBalance(d.balance);
+  S.minesEnd = {type: 'cash', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
+  hapNote('success');
+  confetti();
+  renderMines();
+}
+
+/* ---------- лидеры ---------- */
+async function renderTop() {
+  setView('<div class="hello"><div class="spinner"></div>Загрузка…</div>');
+  try {
+    const d = await api('top');
+    const medals = ['🥇', '🥈', '🥉'];
+    const t = d.top;
+    let html = `<div class="top"><h2>🏆 Таблица лидеров</h2></div>`;
+    if (!t.length) html += '<div class="hello">Пока никого нет</div>';
+    else {
+      if (t.length >= 3) {
+        const pd = (r, i, cls) => `<div class="pd ${cls} ${r.me ? 'me' : ''}"><div class="m">${medals[i]}</div>
+          <div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
+        html += `<div class="podium">${pd(t[1], 1, 'p2')}${pd(t[0], 0, 'p1')}${pd(t[2], 2, 'p3')}</div>`;
+        t.slice(3).forEach((r, i) => {
+          html += `<div class="lb ${r.me ? 'me' : ''}"><div class="n">${i + 4}</div><div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
+        });
+      } else {
+        t.forEach((r, i) => {
+          html += `<div class="lb ${r.me ? 'me' : ''}"><div class="n">${medals[i]}</div><div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
+        });
+      }
+    }
+    setView(html);
+  } catch (e) { setView(`<div class="hello">${esc(e.message)}</div>`); }
+}
+
+/* ---------- профиль ---------- */
+function renderProfile() {
+  const u = S.me.user;
+  const n = userName();
+  setView(`
+    <div class="prof">
+      <div class="av">${esc((n[0] || '🪙').toUpperCase())}</div>
+      <b style="font-size:19px">${esc(n)}</b>
+      <small>${u.username ? '@' + esc(u.username) : 'без username'} · ID ${u.id}</small>
+    </div>
+    <div class="stats">
+      <div class="stat"><span>Баланс</span><b>${fmt(u.balance)} 🪙</b></div>
+      <div class="stat"><span>Поставлено всего</span><b>${fmt(u.spent)} 🪙</b></div>
+      <div class="stat"><span>С нами с</span><b>${esc(u.registered || '—')}</b></div>
+      <div class="stat"><span>Онлайн сейчас</span><b>🟢 ${fmt(S.online)}</b></div>
+    </div>
+    <div class="card"><label>Промокод</label>
+      <div class="pbox"><input id="promo" placeholder="КОД" autocomplete="off" autocapitalize="characters"><button class="btn primary" data-act="promo">ОК</button></div>
+    </div>
+    <button class="btn" data-act="support">🆘 Поддержка</button>`);
+}
+
+async function usePromo() {
+  const code = ($('#promo').value || '').trim();
+  if (!code) return toast('Введи промокод');
+  const d = await api('promo', {code});
+  const msg = {none: 'Такого промокода нет', exhausted: 'Промокод исчерпан', used: 'Ты уже использовал этот промокод'};
+  if (d.status !== 'ok') { hapNote('error'); return toast(msg[d.status] || 'Ошибка'); }
+  setBalance(d.balance);
+  hapNote('success');
+  confetti();
+  toast(`🎉 Промокод активирован: +${fmt(d.reward)} 🪙`);
+  renderProfile();
+}
+
+/* ---------- события ---------- */
+document.addEventListener('input', e => { if (e.target.id === 'bet') updatePot(); });
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab],[data-game],[data-act],[data-bet],[data-diff],[data-mode],[data-cell]');
+  if (!t || !S.me) return;
+
+  if (t.dataset.tab) { S.tab = t.dataset.tab; if (S.tab === 'games') S.game = null; renderTab(); return; }
+  if (t.dataset.bet) return applyChip(t.dataset.bet);
+  if (t.dataset.diff || t.dataset.mode) {
+    const inp = $('#bet'); const v = inp ? parseInt(inp.value, 10) : 0;
+    if (v > 0) S.bet = v;
+  }
+  if (t.dataset.diff) { S.mDiff = parseInt(t.dataset.diff, 10); renderMines(); return; }
+  if (t.dataset.mode) { S.upMode = t.dataset.mode; renderInstant(S.upMode); return; }
+  if (t.dataset.game) {
+    const k = t.dataset.game;
+    if (k === 'mines') guard(openMines);
+    else { S.game = k; renderGames(); }
+    return;
+  }
+  if (t.dataset.cell !== undefined) return guard(() => minesOpen(parseInt(t.dataset.cell, 10)));
+
+  switch (t.dataset.act) {
+    case 'back': S.game = null; S.minesEnd = null; renderGames(); break;
+    case 'play': guard(playInstant); break;
+    case 'mstart': guard(minesStart); break;
+    case 'mcash': guard(minesCash); break;
+    case 'mretry': S.minesEnd = null; renderMines(); break;
+    case 'promo': guard(usePromo); break;
+    case 'support':
+      try { tg.openTelegramLink('https://t.me/sardelka'); } catch (_) { window.open('https://t.me/sardelka', '_blank'); }
+      break;
+  }
+});
+
+/* ---------- старт ---------- */
+(async function init() {
+  if (!INIT) {
+    $('#main').innerHTML = '<div class="hello">Открой приложение через Telegram-бота 🤖</div>';
+    return;
+  }
+  try {
+    S.me = await api('me');
+    S.cfg = S.me.config;
+    S.mines = S.me.mines;
+    S.online = S.me.online;
+    S.total = S.me.total;
+    S.bet = Math.max(S.cfg.min_bet, Math.min(S.bet, S.me.user.balance || S.cfg.min_bet));
+    renderHeader();
+    if (S.mines) S.game = 'mines';   // вернуть в незавершённую игру
+    renderTab();
+    setInterval(pingLoop, 20000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pingLoop(); });
+  } catch (e) {
+    $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`;
+  }
+})();
+</script>
+</body>
+</html>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Кроны</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{
+  --bg:#0b0d12;--card:#151922;--card2:#1c212c;--line:#262c39;
+  --text:#f4f6fb;--muted:#8b93a7;--accent:#5b8cff;--accent2:#8b5cff;
+  --ok:#2ecc71;--bad:#ff5468;--gold:#ffc24b;--r:20px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+  font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overscroll-behavior:none}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;
+  background:radial-gradient(520px 320px at 90% -5%,rgba(139,92,255,.22),transparent 70%),
+             radial-gradient(480px 300px at -10% 8%,rgba(91,140,255,.18),transparent 70%)}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+#app{position:relative;display:flex;flex-direction:column;height:100%;max-width:520px;margin:0 auto}
+
+/* ---------- шапка ---------- */
+header{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 16px 6px}
+.who{display:flex;align-items:center;gap:10px;min-width:0}
+.av{width:42px;height:42px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;
+  font-weight:800;font-size:18px;background:linear-gradient(135deg,var(--accent),var(--accent2));
+  box-shadow:0 4px 16px rgba(91,140,255,.35)}
+.who .t{min-width:0}
+.who b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.onl{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);display:inline-block;position:relative}
+.dot::after{content:"";position:absolute;inset:-4px;border-radius:50%;background:var(--ok);opacity:.4;animation:ping 1.8s infinite}
+@keyframes ping{0%{transform:scale(.6);opacity:.55}100%{transform:scale(1.8);opacity:0}}
+.bal{flex:none;background:rgba(255,194,75,.1);border:1px solid rgba(255,194,75,.35);border-radius:999px;
+  padding:8px 14px;font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums}
+.bal::before{content:"🪙 "}
+
+main{flex:1;overflow-y:auto;padding:10px 16px 96px;-webkit-overflow-scrolling:touch}
+.view{animation:enter .3s ease both}
+@keyframes enter{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+
+/* ---------- нижняя навигация ---------- */
+nav{position:absolute;left:16px;right:16px;bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:4px;padding:6px;
+  background:rgba(21,25,34,.82);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--line);border-radius:22px;box-shadow:0 10px 30px rgba(0,0,0,.45);z-index:5}
+nav button{flex:1;padding:9px 0 7px;border-radius:16px;color:var(--muted);display:flex;flex-direction:column;align-items:center;gap:1px;font-size:20px;transition:.2s}
+nav button span{font-size:11px;font-weight:600}
+nav button.on{color:var(--text);background:linear-gradient(135deg,rgba(91,140,255,.32),rgba(139,92,255,.32))}
+
+h2{margin:0;font-size:21px}
+.top{display:flex;align-items:center;gap:10px;margin:4px 0 14px}
+.back{width:38px;height:38px;border-radius:13px;background:var(--card);border:1px solid var(--line);font-size:22px;line-height:1}
+
+/* ---------- hero ---------- */
+.hero{position:relative;overflow:hidden;border-radius:24px;padding:20px;margin-bottom:16px;
+  background:linear-gradient(135deg,#3b5bff 0%,#7a4dff 55%,#c04dff 100%);box-shadow:0 14px 34px rgba(91,92,255,.35)}
+.hero::before,.hero::after{content:"";position:absolute;border-radius:50%;background:rgba(255,255,255,.12)}
+.hero::before{width:180px;height:180px;right:-50px;top:-70px}
+.hero::after{width:110px;height:110px;right:50px;bottom:-60px;background:rgba(255,255,255,.08)}
+.hero small{display:block;opacity:.85;font-size:13px;font-weight:600;letter-spacing:.3px}
+.hero .num{font-size:38px;font-weight:800;margin:2px 0 12px;font-variant-numeric:tabular-nums;position:relative}
+.hero .num i{font-style:normal;font-size:30px}
+.hero .meta{display:flex;gap:8px;position:relative;flex-wrap:wrap}
+.pill{background:rgba(255,255,255,.18);border-radius:999px;padding:5px 12px;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px}
+
+.sec{font-size:13px;font-weight:700;color:var(--muted);letter-spacing:.6px;text-transform:uppercase;margin:4px 2px 10px}
+
+/* ---------- карточки игр ---------- */
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.gcard{position:relative;overflow:hidden;border-radius:var(--r);padding:16px;text-align:left;min-height:150px;
+  display:flex;flex-direction:column;justify-content:flex-end;gap:2px;border:1px solid rgba(255,255,255,.08);
+  transition:transform .15s}
+.gcard:active{transform:scale(.97)}
+.gcard .e{position:absolute;top:10px;right:12px;font-size:54px;filter:drop-shadow(0 6px 10px rgba(0,0,0,.35));animation:float 3.2s ease-in-out infinite}
+.gcard:nth-child(2) .e{animation-delay:-.8s}.gcard:nth-child(3) .e{animation-delay:-1.6s}.gcard:nth-child(4) .e{animation-delay:-2.4s}
+@keyframes float{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-8px) rotate(4deg)}}
+.gcard b{font-size:18px;position:relative}
+.gcard small{font-size:12.5px;opacity:.9;position:relative}
+.gcard .badge{align-self:flex-start;background:rgba(0,0,0,.28);border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:700;margin-bottom:6px;position:relative}
+.g-mines{background:linear-gradient(150deg,#7c3aed,#db2777)}
+.g-up{background:linear-gradient(150deg,#059669,#0891b2)}
+.g-basket{background:linear-gradient(150deg,#ea580c,#d97706)}
+.g-foot{background:linear-gradient(150deg,#2563eb,#4f46e5)}
+
+/* ---------- общие блоки ---------- */
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px}
+.stage{display:flex;justify-content:center;align-items:center;margin:2px 0 14px}
+.orb{width:128px;height:128px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 35% 30%,rgba(255,255,255,.14),rgba(255,255,255,.02) 60%);
+  border:1px solid var(--line);box-shadow:0 0 50px rgba(91,140,255,.22)}
+.ball{font-size:68px;transition:transform .2s}
+.ball.spin{animation:spin .75s ease-in-out}
+.ball.win{animation:pop .5s ease}
+.ball.lose{filter:grayscale(.8);opacity:.7}
+@keyframes spin{0%{transform:translateY(0) rotate(0)}40%{transform:translateY(-30px) rotate(360deg)}100%{transform:translateY(0) rotate(720deg)}}
+@keyframes pop{0%{transform:scale(1)}50%{transform:scale(1.35)}100%{transform:scale(1)}}
+.info{display:flex;gap:10px;margin-bottom:12px}
+.info div{flex:1;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:11px 6px;text-align:center}
+.info b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.info span{font-size:12px;color:var(--muted)}
+.meter{height:8px;border-radius:99px;background:var(--card2);overflow:hidden;margin:-2px 0 14px}
+.meter i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:99px}
+.seg{display:flex;gap:8px;margin-bottom:12px}
+.seg button{flex:1;padding:11px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-weight:700;transition:.15s}
+.seg button.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent}
+label{display:block;color:var(--muted);font-size:13px;font-weight:600;margin-bottom:8px}
+input{width:100%;background:var(--card2);border:1px solid var(--line);border-radius:14px;color:var(--text);
+  padding:13px 14px;font-size:20px;font-weight:700;outline:none;transition:border-color .15s}
+input:focus{border-color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 4px}
+.chip{padding:8px 14px;border-radius:999px;background:var(--card2);border:1px solid var(--line);font-weight:700;font-size:14px;transition:.15s}
+.chip:active{transform:scale(.94)}
+.chip.on{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent}
+.pot{margin-top:10px;font-size:13.5px;color:var(--muted)}
+.pot b{color:var(--ok)}
+.btn{display:block;width:100%;padding:16px;border-radius:16px;font-weight:800;font-size:17px;background:var(--card2);border:1px solid var(--line);transition:transform .12s}
+.btn:active:not(:disabled){transform:scale(.98)}
+.btn.primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:0;box-shadow:0 8px 22px rgba(91,110,255,.35)}
+.btn.gold{background:linear-gradient(135deg,#ffc24b,#ff8f3d);color:#2a1700;border:0;box-shadow:0 8px 22px rgba(255,160,60,.3)}
+.btn:disabled{opacity:.45}
+.res{margin-top:14px;padding:15px;border-radius:16px;text-align:center;font-size:17px;display:none}
+.res.win{display:block;background:rgba(46,204,113,.13);border:1px solid rgba(46,204,113,.5);animation:enter .3s}
+.res.lose{display:block;background:rgba(255,84,104,.11);border:1px solid rgba(255,84,104,.45);animation:enter .3s}
+
+/* ---------- мины ---------- */
+.board{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+.cell{aspect-ratio:1;border-radius:14px;background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);
+  font-size:26px;display:flex;align-items:center;justify-content:center;transition:transform .1s}
+.cell:active:not(:disabled){transform:scale(.9)}
+.cell.open{background:rgba(46,204,113,.17);border-color:rgba(46,204,113,.55)}
+.cell.new{animation:flip .38s ease}
+@keyframes flip{0%{transform:rotateY(90deg) scale(.8)}100%{transform:none}}
+.cell.mine{background:rgba(255,84,104,.13);border-color:rgba(255,84,104,.4)}
+.cell.hit{background:rgba(255,84,104,.42);animation:shake .4s}
+@keyframes shake{0%,100%{transform:none}25%{transform:translateX(-5px)}75%{transform:translateX(5px)}}
+.cell:disabled{cursor:default}
+
+/* ---------- лидеры ---------- */
+.podium{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:10px;align-items:end;margin-bottom:16px}
+.pd{border-radius:18px;padding:12px 6px;text-align:center;border:1px solid var(--line);background:var(--card)}
+.pd .m{font-size:28px}
+.pd .nm{font-size:13px;font-weight:700;margin:4px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pd .b{font-size:12.5px;color:var(--gold);font-weight:800}
+.pd.p1{padding-top:22px;padding-bottom:18px;background:linear-gradient(160deg,rgba(255,194,75,.22),var(--card));border-color:rgba(255,194,75,.5)}
+.pd.p1 .m{font-size:38px}
+.pd.me,.lb.me{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+.lb{display:flex;align-items:center;gap:12px;padding:12px 14px;background:var(--card);border:1px solid var(--line);border-radius:16px;margin-bottom:8px}
+.lb .n{width:26px;text-align:center;font-weight:800;color:var(--muted)}
+.lb .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.lb .b{font-weight:800;color:var(--gold);font-variant-numeric:tabular-nums}
+
+/* ---------- профиль ---------- */
+.prof{display:flex;flex-direction:column;align-items:center;text-align:center;padding:8px 0 16px}
+.prof .av{width:78px;height:78px;font-size:34px;margin-bottom:10px}
+.prof small{color:var(--muted)}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px}
+.stat span{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.stat b{font-size:18px;font-variant-numeric:tabular-nums}
+.pbox{display:flex;gap:8px}
+.pbox input{font-size:16px}
+.pbox .btn{width:auto;padding:0 20px;font-size:15px}
+.hello{text-align:center;color:var(--muted);padding:60px 16px}
+.spinner{width:30px;height:30px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--accent);margin:0 auto 12px;animation:rot .8s linear infinite}
+@keyframes rot{to{transform:rotate(360deg)}}
+
+#toast{position:fixed;left:50%;bottom:104px;transform:translate(-50%,20px);background:#2b3140;border:1px solid var(--line);
+  padding:11px 18px;border-radius:14px;opacity:0;transition:.25s;pointer-events:none;max-width:86%;text-align:center;z-index:20}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#fx{position:fixed;inset:0;pointer-events:none;z-index:30}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="who">
+      <div class="av" id="av">🪙</div>
+      <div class="t"><b id="hname">Кроны</b><div class="onl" id="honl"><i class="dot"></i><span>…</span></div></div>
+    </div>
+    <div class="bal" id="bal">0</div>
+  </header>
+  <main id="main"><div class="hello"><div class="spinner"></div>Загрузка…</div></main>
+  <nav>
+    <button data-tab="games" class="on">🎮<span>Игры</span></button>
+    <button data-tab="top">🏆<span>Лидеры</span></button>
+    <button data-tab="profile">👤<span>Профиль</span></button>
+  </nav>
+</div>
+<canvas id="fx"></canvas>
+<div id="toast"></div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) {
+  try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setBackgroundColor('#0b0d12'); } catch (e) {}
+}
+const INIT = tg ? tg.initData : '';
+const $ = s => document.querySelector(s);
+const fmt = n => Number(n).toLocaleString('ru-RU').replace(/ /g, ' ');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hapNote = t => { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
+const hapTap = () => { try { tg.HapticFeedback.impactOccurred('light'); } catch (e) {} };
+
+const ERR = {
+  funds: 'Недостаточно крон', banned: 'Ты забанен', auth: 'Сессия устарела — перезапусти приложение через бота',
+  bad_bet: 'Неверная ставка', no_game: 'Игра уже завершена', empty: 'Сначала открой хотя бы одну клетку',
+  active: 'У тебя уже есть активная игра', bad_request: 'Неверный запрос', server: 'Ошибка сервера, попробуй позже'
+};
+
+async function api(path, body = {}) {
+  let r;
+  try {
+    r = await fetch('/api/' + path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Init-Data': INIT},
+      body: JSON.stringify(body)
+    });
+  } catch (e) { throw new Error('Нет связи с сервером'); }
+  let d = {};
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok) {
+    const err = new Error(ERR[d.error] || ERR.server);
+    err.code = d.error;
+    throw err;
+  }
+  return d;
+}
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+}
+
+const S = {
+  me: null, cfg: null, tab: 'games', game: null,
+  bet: 50, mDiff: 3, upMode: 'upsafe',
+  mines: null, minesEnd: null, newCell: -1,
+  online: 0, total: 0
+};
+let busy = false;
+
+/* ---------- анимации ---------- */
+let tweenId = 0;
+function tween(a, b, fn, ms = 550) {
+  const id = ++tweenId;
+  if (a === b) { fn(b); return; }
+  const t0 = performance.now();
+  (function step(t) {
+    if (id !== tweenId) { fn(b); return; }
+    const p = Math.min(1, (t - t0) / ms);
+    fn(Math.round(a + (b - a) * (1 - Math.pow(1 - p, 3))));
+    if (p < 1) requestAnimationFrame(step);
+  })(t0);
+}
+
+function setBalance(n) {
+  const from = S.me.user.balance;
+  S.me.user.balance = n;
+  tween(from, n, v => {
+    $('#bal').textContent = fmt(v);
+    const h = $('#heroBal');
+    if (h) h.textContent = fmt(v);
+  });
+}
+
+function confetti() {
+  const c = $('#fx'), ctx = c.getContext('2d');
+  c.width = innerWidth; c.height = innerHeight;
+  const cols = ['#ffc24b', '#5b8cff', '#8b5cff', '#2ecc71', '#ff5468'];
+  const ps = Array.from({length: 80}, () => ({
+    x: innerWidth / 2, y: innerHeight * 0.45, vx: (Math.random() - .5) * 13, vy: -Math.random() * 13 - 3,
+    s: 5 + Math.random() * 5, c: cols[(Math.random() * cols.length) | 0], r: Math.random() * 6, vr: (Math.random() - .5) * .4
+  }));
+  let f = 0;
+  (function loop() {
+    ctx.clearRect(0, 0, c.width, c.height);
+    ps.forEach(p => {
+      p.vy += .35; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
+      ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s * .6); ctx.restore();
+    });
+    if (++f < 90) requestAnimationFrame(loop); else ctx.clearRect(0, 0, c.width, c.height);
+  })();
+}
+
+/* ---------- шапка / онлайн ---------- */
+function userName() {
+  const tu = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+  return (tu && tu.first_name) || (S.me && S.me.user.username) || 'Игрок';
+}
+
+function renderHeader() {
+  const n = userName();
+  $('#hname').textContent = n;
+  $('#av').textContent = (n[0] || '🪙').toUpperCase();
+  $('#honl').innerHTML = `<i class="dot"></i><span>${fmt(S.online)} онлайн</span>`;
+  $('#bal').textContent = fmt(S.me.user.balance);
+}
+
+async function pingLoop() {
+  if (document.hidden || busy || !S.me) return;
+  try {
+    const d = await api('ping');
+    S.online = d.online; S.total = d.total;
+    if (!busy && d.balance !== S.me.user.balance) setBalance(d.balance);
+    $('#honl').innerHTML = `<i class="dot"></i><span>${fmt(S.online)} онлайн</span>`;
+    const t = $('#heroTotal'); if (t) t.textContent = `👥 ${fmt(S.total)} игроков`;
+  } catch (e) { if (e.code === 'auth' || e.code === 'banned') toast(e.message); }
+}
+
+/* ---------- навигация ---------- */
+function setView(html) {
+  const m = $('#main');
+  m.innerHTML = `<div class="view">${html}</div>`;
+  m.scrollTop = 0;
+}
+
+function renderTab() {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  if (S.tab === 'games') renderGames();
+  else if (S.tab === 'top') renderTop();
+  else renderProfile();
+}
+
+async function guard(fn) {
+  if (busy) return;
+  busy = true;
+  try { await fn(); }
+  catch (e) {
+    hapNote('error');
+    toast(e.message || 'Ошибка');
+    if (e.code === 'no_game' || e.code === 'active') { try { await refreshMines(); } catch (_) {} }
+  }
+  finally { busy = false; }
+}
+
+/* ---------- игры: меню ---------- */
+function renderGames() {
+  if (S.game === 'mines') return renderMines();
+  if (S.game === 'upgrader') return renderInstant(S.upMode);
+  if (S.game) return renderInstant(S.game);
+  const g = S.cfg.games;
+  const pc = k => Math.round(g[k].chance * 100);
+  const cards = [
+    {k: 'mines', cls: 'g-mines', e: '💣', t: 'Мины', s: 'Открывай клетки, забирай иксы', b: 'до x24'},
+    {k: 'upgrader', cls: 'g-up', e: '📈', t: 'Апгрейдер', s: 'Почти всегда в плюс', b: `${pc('uprisk')}–${pc('upsafe')}% шанс`},
+    {k: 'basket', cls: 'g-basket', e: '🏀', t: 'Баскетбол', s: 'Бросок на удачу', b: `${pc('basket')}% · x${g.basket.mult}`},
+    {k: 'football', cls: 'g-foot', e: '⚽', t: 'Футбол', s: 'Пенальти, решает случай', b: `${pc('football')}% · x${g.football.mult}`}
+  ];
+  setView(`
+    <div class="hero">
+      <small>ТВОЙ БАЛАНС</small>
+      <div class="num"><span id="heroBal">${fmt(S.me.user.balance)}</span> <i>🪙</i></div>
+      <div class="meta">
+        <span class="pill"><i class="dot"></i> ${fmt(S.online)} онлайн</span>
+        <span class="pill" id="heroTotal">👥 ${fmt(S.total)} игроков</span>
+      </div>
+    </div>
+    <div class="sec">Мини-игры</div>
+    <div class="grid">${cards.map(c => `
+      <button class="gcard ${c.cls}" data-game="${c.k}">
+        <span class="e">${c.e}</span>
+        <span class="badge">${c.b}</span>
+        <b>${c.t}</b><small>${c.s}</small>
+      </button>`).join('')}</div>`);
+}
+
+function betControl(mult) {
+  const chips = S.cfg.presets.map(p => `<button class="chip" data-bet="${p}">${p}</button>`).join('');
+  return `<div class="card"><label>Ставка</label>
+    <input id="bet" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="${S.bet}">
+    <div class="chips">${chips}<button class="chip" data-bet="half">½</button><button class="chip" data-bet="x2">×2</button><button class="chip" data-bet="max">MAX</button></div>
+    ${mult ? `<div class="pot">Возможный выигрыш: <b id="pot">+${fmt(Math.floor(S.bet * mult + 1e-9) - S.bet)}</b> 🪙</div>` : ''}</div>`;
+}
+
+function updatePot() {
+  const p = $('#pot');
+  if (!p) return;
+  const key = S.game === 'upgrader' ? S.upMode : S.game;
+  const g = S.cfg.games[key];
+  const v = parseInt(($('#bet').value || '').replace(/\s/g, ''), 10);
+  p.textContent = v > 0 && g ? '+' + fmt(Math.floor(v * g.mult + 1e-9) - v) : '—';
+}
+
+function readBet() {
+  const v = parseInt(($('#bet').value || '').replace(/\s/g, ''), 10);
+  if (!(v >= S.cfg.min_bet)) { toast(`Минимальная ставка — ${S.cfg.min_bet}`); return null; }
+  if (v > S.me.user.balance) { toast(ERR.funds); return null; }
+  S.bet = v;
+  return v;
+}
+
+function applyChip(val) {
+  const inp = $('#bet');
+  if (!inp) return;
+  const cur = parseInt(inp.value, 10) || S.cfg.min_bet;
+  let v;
+  if (val === 'half') v = Math.floor(cur / 2);
+  else if (val === 'x2') v = cur * 2;
+  else if (val === 'max') v = S.me.user.balance;
+  else v = parseInt(val, 10);
+  v = Math.max(S.cfg.min_bet, Math.min(v, Math.max(S.me.user.balance, S.cfg.min_bet)));
+  inp.value = v;
+  updatePot();
+  hapTap();
+}
+
+/* ---------- мгновенные игры ---------- */
+function renderInstant(key) {
+  const g = S.cfg.games[key];
+  const isUp = key === 'upsafe' || key === 'uprisk';
+  const emoji = key === 'basket' ? '🏀' : key === 'football' ? '⚽' : '📈';
+  const title = isUp ? 'Апгрейдер' : g.title.replace(/^\S+\s/, '');
+  const seg = isUp ? `<div class="seg">${['upsafe', 'uprisk'].map(m =>
+    `<button data-mode="${m}" class="${S.upMode === m ? 'on' : ''}">${Math.round(S.cfg.games[m].chance * 100)}% · x${S.cfg.games[m].mult}</button>`).join('')}</div>` : '';
+  setView(`
+    <div class="top"><button class="back" data-act="back">‹</button><h2>${esc(title)}</h2></div>
+    <div class="stage"><div class="orb"><div class="ball" id="ball">${emoji}</div></div></div>
+    ${seg}
+    <div class="info"><div><b>${Math.round(g.chance * 100)}%</b><span>шанс победы</span></div><div><b>x${g.mult}</b><span>выигрыш</span></div></div>
+    <div class="meter"><i style="width:${Math.round(g.chance * 100)}%"></i></div>
+    ${betControl(g.mult)}
+    <button class="btn primary" data-act="play">Играть</button>
+    <div class="res" id="res"></div>`);
+}
+
+async function playInstant() {
+  const key = S.game === 'upgrader' ? S.upMode : S.game;
+  const bet = readBet();
+  if (!bet) return;
+  const ball = $('#ball'), res = $('#res');
+  res.className = 'res';
+  ball.className = 'ball spin';
+  const [d] = await Promise.all([api('instant', {key, bet}), sleep(750)]);
+  setBalance(d.balance);
+  ball.className = 'ball ' + (d.win ? 'win' : 'lose');
+  res.className = 'res ' + (d.win ? 'win' : 'lose');
+  res.innerHTML = d.win
+    ? `🏆 Победа! <b>+${fmt(d.payout - d.bet)}</b> 🪙`
+    : `💀 Проигрыш <b>−${fmt(d.bet)}</b> 🪙`;
+  if (d.win) confetti();
+  hapNote(d.win ? 'success' : 'warning');
+}
+
+/* ---------- мины ---------- */
+async function refreshMines() {
+  const d = await api('mines/state');
+  S.mines = d.game;
+  if (S.game === 'mines') renderMines();
+}
+
+async function openMines() {
+  S.game = 'mines';
+  S.minesEnd = null;
+  setView('<div class="hello"><div class="spinner"></div>Загрузка…</div>');
+  await refreshMines();
+}
+
+function renderMines() {
+  if (S.mines) return renderMinesPlay();
+  if (S.minesEnd) return renderMinesEnd();
+  const levels = S.cfg.mines_levels.map(n =>
+    `<button class="chip ${S.mDiff === n ? 'on' : ''}" data-diff="${n}">${n} ${n === 1 ? 'мина' : n < 5 ? 'мины' : 'мин'}</button>`).join('');
+  setView(`
+    <div class="top"><button class="back" data-act="back">‹</button><h2>Мины</h2></div>
+    <div class="stage"><div class="orb"><div class="ball">💣</div></div></div>
+    <div class="card"><label>Сложность — чем больше мин, тем выше иксы</label><div class="chips" style="margin:0">${levels}</div></div>
+    ${betControl(0)}
+    <button class="btn primary" data-act="mstart">Начать игру</button>`);
+}
+
+function boardHtml(opened, fin) {
+  let h = '';
+  for (let i = 0; i < 25; i++) {
+    let cls = 'cell', txt = '', dis = '';
+    if (fin) {
+      dis = 'disabled';
+      if (fin.mines.includes(i)) { cls += ' mine' + (i === fin.hit ? ' hit' : ''); txt = i === fin.hit ? '💥' : '💣'; }
+      else if (opened.includes(i)) { cls += ' open'; txt = '💎'; }
+    } else if (opened.includes(i)) { cls += ' open' + (i === S.newCell ? ' new' : ''); txt = '💎'; dis = 'disabled'; }
+    h += `<button class="${cls}" data-cell="${i}" ${dis}>${txt}</button>`;
+  }
+  return `<div class="board">${h}</div>`;
+}
+
+function renderMinesPlay() {
+  const g = S.mines;
+  const has = g.opened.length > 0;
+  setView(`
+    <div class="top"><h2>💣 Мины · ${g.diff}</h2></div>
+    <div class="info">
+      <div><b>${fmt(g.bet)}</b><span>ставка</span></div>
+      <div><b>x${g.mult.toFixed(2)}</b><span>множитель</span></div>
+      <div><b>${has ? fmt(g.payout) : '—'}</b><span>забрать</span></div>
+    </div>
+    ${boardHtml(g.opened, null)}
+    <button class="btn gold" data-act="mcash" ${has ? '' : 'disabled'}>${has ? `💰 Забрать ${fmt(g.payout)}` : 'Открой клетку'}</button>`);
+  S.newCell = -1;
+}
+
+function renderMinesEnd() {
+  const e = S.minesEnd;
+  const banner = e.type === 'boom'
+    ? `<div class="res lose" style="display:block;margin:0 0 6px">💥 Бабах! Ставка <b>${fmt(e.bet)}</b> 🪙 сгорела</div>`
+    : `<div class="res win" style="display:block;margin:0 0 6px">${e.type === 'win' ? '🎉 Все клетки открыты! ' : '💰 Забрано '}<b>+${fmt(e.payout)}</b> 🪙</div>`;
+  setView(`
+    <div class="top"><button class="back" data-act="back">‹</button><h2>Мины</h2></div>
+    ${banner}
+    ${boardHtml(e.opened, {mines: e.mines, hit: e.hit})}
+    <button class="btn primary" data-act="mretry">Играть снова</button>`);
+}
+
+async function minesStart() {
+  const bet = readBet();
+  if (!bet) return;
+  const d = await api('mines/start', {diff: S.mDiff, bet});
+  S.mines = d.game;
+  setBalance(d.balance);
+  hapTap();
+  renderMines();
+}
+
+async function minesOpen(idx) {
+  const d = await api('mines/open', {idx});
+  if (d.status === 'safe' || d.status === 'dup') {
+    S.mines = d.game;
+    S.newCell = idx;
+    hapTap();
+  } else {
+    S.mines = null;
+    setBalance(d.balance);
+    S.minesEnd = d.status === 'boom'
+      ? {type: 'boom', bet: d.bet, mines: d.mines, opened: d.opened, hit: d.hit}
+      : {type: 'win', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
+    hapNote(d.status === 'boom' ? 'error' : 'success');
+    if (d.status === 'win') confetti();
+  }
+  renderMines();
+}
+
+async function minesCash() {
+  const d = await api('mines/cashout');
+  S.mines = null;
+  setBalance(d.balance);
+  S.minesEnd = {type: 'cash', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
+  hapNote('success');
+  confetti();
+  renderMines();
+}
+
+/* ---------- лидеры ---------- */
+async function renderTop() {
+  setView('<div class="hello"><div class="spinner"></div>Загрузка…</div>');
+  try {
+    const d = await api('top');
+    const medals = ['🥇', '🥈', '🥉'];
+    const t = d.top;
+    let html = `<div class="top"><h2>🏆 Таблица лидеров</h2></div>`;
+    if (!t.length) html += '<div class="hello">Пока никого нет</div>';
+    else {
+      if (t.length >= 3) {
+        const pd = (r, i, cls) => `<div class="pd ${cls} ${r.me ? 'me' : ''}"><div class="m">${medals[i]}</div>
+          <div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
+        html += `<div class="podium">${pd(t[1], 1, 'p2')}${pd(t[0], 0, 'p1')}${pd(t[2], 2, 'p3')}</div>`;
+        t.slice(3).forEach((r, i) => {
+          html += `<div class="lb ${r.me ? 'me' : ''}"><div class="n">${i + 4}</div><div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
+        });
+      } else {
+        t.forEach((r, i) => {
+          html += `<div class="lb ${r.me ? 'me' : ''}"><div class="n">${medals[i]}</div><div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
+        });
+      }
+    }
+    setView(html);
+  } catch (e) { setView(`<div class="hello">${esc(e.message)}</div>`); }
+}
+
+/* ---------- профиль ---------- */
+function renderProfile() {
+  const u = S.me.user;
+  const n = userName();
+  setView(`
+    <div class="prof">
+      <div class="av">${esc((n[0] || '🪙').toUpperCase())}</div>
+      <b style="font-size:19px">${esc(n)}</b>
+      <small>${u.username ? '@' + esc(u.username) : 'без username'} · ID ${u.id}</small>
+    </div>
+    <div class="stats">
+      <div class="stat"><span>Баланс</span><b>${fmt(u.balance)} 🪙</b></div>
+      <div class="stat"><span>Поставлено всего</span><b>${fmt(u.spent)} 🪙</b></div>
+      <div class="stat"><span>С нами с</span><b>${esc(u.registered || '—')}</b></div>
+      <div class="stat"><span>Онлайн сейчас</span><b>🟢 ${fmt(S.online)}</b></div>
+    </div>
+    <div class="card"><label>Промокод</label>
+      <div class="pbox"><input id="promo" placeholder="КОД" autocomplete="off" autocapitalize="characters"><button class="btn primary" data-act="promo">ОК</button></div>
+    </div>
+    <button class="btn" data-act="support">🆘 Поддержка</button>`);
+}
+
+async function usePromo() {
+  const code = ($('#promo').value || '').trim();
+  if (!code) return toast('Введи промокод');
+  const d = await api('promo', {code});
+  const msg = {none: 'Такого промокода нет', exhausted: 'Промокод исчерпан', used: 'Ты уже использовал этот промокод'};
+  if (d.status !== 'ok') { hapNote('error'); return toast(msg[d.status] || 'Ошибка'); }
+  setBalance(d.balance);
+  hapNote('success');
+  confetti();
+  toast(`🎉 Промокод активирован: +${fmt(d.reward)} 🪙`);
+  renderProfile();
+}
+
+/* ---------- события ---------- */
+document.addEventListener('input', e => { if (e.target.id === 'bet') updatePot(); });
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab],[data-game],[data-act],[data-bet],[data-diff],[data-mode],[data-cell]');
+  if (!t || !S.me) return;
+
+  if (t.dataset.tab) { S.tab = t.dataset.tab; if (S.tab === 'games') S.game = null; renderTab(); return; }
+  if (t.dataset.bet) return applyChip(t.dataset.bet);
+  if (t.dataset.diff || t.dataset.mode) {
+    const inp = $('#bet'); const v = inp ? parseInt(inp.value, 10) : 0;
+    if (v > 0) S.bet = v;
+  }
+  if (t.dataset.diff) { S.mDiff = parseInt(t.dataset.diff, 10); renderMines(); return; }
+  if (t.dataset.mode) { S.upMode = t.dataset.mode; renderInstant(S.upMode); return; }
+  if (t.dataset.game) {
+    const k = t.dataset.game;
+    if (k === 'mines') guard(openMines);
+    else { S.game = k; renderGames(); }
+    return;
+  }
+  if (t.dataset.cell !== undefined) return guard(() => minesOpen(parseInt(t.dataset.cell, 10)));
+
+  switch (t.dataset.act) {
+    case 'back': S.game = null; S.minesEnd = null; renderGames(); break;
+    case 'play': guard(playInstant); break;
+    case 'mstart': guard(minesStart); break;
+    case 'mcash': guard(minesCash); break;
+    case 'mretry': S.minesEnd = null; renderMines(); break;
+    case 'promo': guard(usePromo); break;
+    case 'support':
+      try { tg.openTelegramLink('https://t.me/sardelka'); } catch (_) { window.open('https://t.me/sardelka', '_blank'); }
+      break;
+  }
+});
+
+/* ---------- старт ---------- */
+(async function init() {
+  if (!INIT) {
+    $('#main').innerHTML = '<div class="hello">Открой приложение через Telegram-бота 🤖</div>';
+    return;
+  }
+  try {
+    S.me = await api('me');
+    S.cfg = S.me.config;
+    S.mines = S.me.mines;
+    S.online = S.me.online;
+    S.total = S.me.total;
+    S.bet = Math.max(S.cfg.min_bet, Math.min(S.bet, S.me.user.balance || S.cfg.min_bet));
+    renderHeader();
+    if (S.mines) S.game = 'mines';   // вернуть в незавершённую игру
+    renderTab();
+    setInterval(pingLoop, 20000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pingLoop(); });
+  } catch (e) {
+    $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`;
+  }
+})();
+</script>
+</body>
+</html>
