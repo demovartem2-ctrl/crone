@@ -143,20 +143,6 @@ async def init_db():
         admin_cache.update(r["user_id"] for r in await c.fetch("SELECT user_id FROM admins"))
 
 
-async def wipe_database():
-    async with db_pool.acquire() as c:
-        async with c.transaction():
-            await c.execute("TRUNCATE TABLE users, promocodes, user_promo_uses, mines_games, admins, "
-                            "web_accounts, web_sessions")
-            await c.execute("ALTER SEQUENCE web_user_seq RESTART")
-            for aid in DEFAULT_ADMINS:
-                await c.execute("INSERT INTO admins (user_id) VALUES ($1)", aid)
-    admin_cache.clear()
-    admin_cache.update(DEFAULT_ADMINS)
-    status_cache.clear()
-    _total[0] = 0
-
-
 async def touch_user(uid: int, username: Optional[str]):
     async with db_pool.acquire() as c:
         return await c.fetchrow(
@@ -1070,13 +1056,6 @@ async def adm_revoke(uid: int, body: dict):
     return {"ok": True}
 
 
-async def adm_wipe(uid: int, body: dict):
-    if body.get("confirm") != "WIPE":
-        raise ApiError("bad_request")
-    await wipe_database()
-    return {"ok": True}
-
-
 # ======================= СТРАНИЦЫ / СЕРВЕР =======================
 async def healthcheck(request):
     return web.Response(text="OK")
@@ -1108,7 +1087,7 @@ def build_web_app() -> web.Application:
                      ("unban", adm_unban), ("broadcast", adm_broadcast),
                      ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
                      ("promo_delete", adm_promo_delete), ("grant", adm_grant),
-                     ("revoke", adm_revoke), ("wipe", adm_wipe)):
+                     ("revoke", adm_revoke)):
         app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
