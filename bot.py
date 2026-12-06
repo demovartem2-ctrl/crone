@@ -6,6 +6,8 @@ import json
 import logging
 import os
 import random
+import re
+import secrets
 import ssl
 import time
 from datetime import datetime, timedelta
@@ -32,48 +34,47 @@ from aiohttp import web
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("bot")
 
-# ======================= НАСТРОЙКИ =======================
-TOKEN = os.environ.get("TOKEN", "269:5Ms0gyoR1wqqRnoDGhTuCB5WxGV2SEfJtQ4")
-API_BASE = os.environ.get("API_BASE", "https://31.76.29.36:8081")
+# ======================= НАСТРОЙКИ (всё через переменные окружения) =======================
+TOKEN = os.environ.get("TOKEN", "").strip()
+if not TOKEN:
+    raise RuntimeError("Не задана переменная окружения TOKEN")
+API_BASE = os.environ.get("API_BASE", "").strip()          # пусто = обычный api.telegram.org
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
-# Публичный HTTPS-адрес, по которому открывается этот сервис (он же отдаёт мини-апп), без слеша в конце.
-# Пример: https://my-bot.onrender.com
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip().rstrip("/")
-INDEX_FILE = Path(__file__).resolve().parent / "index.html"
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_FILE = BASE_DIR / "index.html"
+SCHEMA_FILE = BASE_DIR / "schema.sql"
 INITDATA_MAX_AGE = 24 * 3600
+SESSION_DAYS = 30
 
 ADMIN_USERNAME = "sardelka"
 DEFAULT_ADMINS = {1780243634}
 
-START_BALANCE = 1000      # сколько крон получает новый игрок
-MIN_BET = 10              # минимальная ставка
-MAX_AMOUNT = 10 ** 12     # максимум для любых вводимых сумм
+START_BALANCE = 1000
+MIN_BET = 10
+MAX_AMOUNT = 10 ** 12
 BET_PRESETS = (10, 50, 100, 500)
 
-# Мгновенные игры. mult_pm — множитель в промилле (1900 = x1.9), чтобы не было ошибок float.
-# Баскетбол/футбол: шанс 50%, x1.9  -> небольшое преимущество казино (ожидание 0.95)
-# Апгрейдер: шанс не ниже 75%
+DAILY_COOLDOWN = 20 * 3600     # раз в 20 часов
+DAILY_RESET = 48 * 3600        # если пропустил больше — серия сбрасывается
+DAILY_BASE, DAILY_STEP = 100, 50
+
+# mult_pm — множитель в промилле (1900 = x1.9)
 INSTANT = {
-    "basket": dict(title="🏀 Баскетбол", chance=0.50, mult_pm=1900, back="games_menu",
-                   win=["🏀 Мяч влетел в кольцо!", "🏀 Точный бросок из-за дуги!"],
-                   lose=["🏀 Мимо кольца…", "🏀 Мяч отскочил от щита."]),
-    "football": dict(title="⚽ Футбол", chance=0.50, mult_pm=1900, back="games_menu",
-                     win=["⚽ ГОООЛ!", "⚽ Мяч в девятке!"],
-                     lose=["⚽ Вратарь поймал мяч.", "⚽ Штанга!"]),
-    "upsafe": dict(title="📈 Апгрейдер · Надёжный", chance=0.80, mult_pm=1200, back="game_upgrader",
-                   win=["📈 Апгрейд удался!"], lose=["📉 Апгрейд сорвался."]),
-    "uprisk": dict(title="📈 Апгрейдер · Смелый", chance=0.75, mult_pm=1300, back="game_upgrader",
-                   win=["📈 Апгрейд удался!"], lose=["📉 Апгрейд сорвался."]),
+    "basket": dict(title="🏀 Баскетбол", chance=0.50, mult_pm=1900),
+    "football": dict(title="⚽ Футбол", chance=0.50, mult_pm=1900),
+    "upsafe": dict(title="📈 Апгрейдер · Надёжный", chance=0.80, mult_pm=1200),
+    "uprisk": dict(title="📈 Апгрейдер · Смелый", chance=0.75, mult_pm=1300),
+    "dice": dict(title="🎲 Кости", chance=0.30, mult_pm=3100),
 }
 
 MINES_LEVELS = (1, 3, 5, 10, 24)
-MINES_EDGE = 0.97  # RTP мин
+MINES_EDGE = 0.97
 
 rng = random.SystemRandom()
 db_pool: asyncpg.Pool = None
 bg_tasks: set = set()
 
-# --- онлайн: считаем пользователей, активных за последние ONLINE_WINDOW секунд ---
 ONLINE_WINDOW = 75
 online_seen: dict = {}
 
@@ -113,20 +114,6 @@ def spawn(coro):
     t.add_done_callback(bg_tasks.discard)
 
 
-# ======================= ВЕБ-СЕРВЕР =======================
-async def healthcheck(request):
-    return web.Response(text="OK")
-
-
-async def start_web_server():
-    app = build_web_app()
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = int(os.environ.get("PORT", 8080))
-    await web.TCPSite(runner, "0.0.0.0", port).start()
-    log.info(f"Web server started on port {port}")
-
-
 # ======================= БАЗА ДАННЫХ =======================
 async def init_db():
     global db_pool
@@ -135,24 +122,12 @@ async def init_db():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx)
-
+    # statement_cache_size=0 — обязательно для пулера Supabase (pgbouncer)
+    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx,
+                                        statement_cache_size=0)
     async with db_pool.acquire() as c:
-        await c.execute("""CREATE TABLE IF NOT EXISTS users (
-            user_id BIGINT PRIMARY KEY, username TEXT, balance BIGINT DEFAULT 0,
-            spent BIGINT DEFAULT 0, is_banned BOOLEAN DEFAULT FALSE, ban_until TIMESTAMP,
-            registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
-        await c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN DEFAULT FALSE")
-        await c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS ban_until TIMESTAMP")
-        await c.execute("CREATE TABLE IF NOT EXISTS admins (user_id BIGINT PRIMARY KEY)")
-        await c.execute("""CREATE TABLE IF NOT EXISTS promocodes (
-            code TEXT PRIMARY KEY, reward BIGINT, limit_uses INTEGER, current_uses INTEGER DEFAULT 0)""")
-        await c.execute("""CREATE TABLE IF NOT EXISTS user_promo_uses (
-            user_id BIGINT, code TEXT, PRIMARY KEY (user_id, code))""")
-        await c.execute("""CREATE TABLE IF NOT EXISTS mines_games (
-            user_id BIGINT PRIMARY KEY, bet BIGINT NOT NULL, diff INTEGER NOT NULL,
-            mines INTEGER[] NOT NULL, opened INTEGER[] NOT NULL DEFAULT '{}',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+        if SCHEMA_FILE.exists():
+            await c.execute(SCHEMA_FILE.read_text("utf-8"))
         for aid in DEFAULT_ADMINS:
             await c.execute("INSERT INTO admins (user_id) VALUES ($1) ON CONFLICT DO NOTHING", aid)
 
@@ -160,13 +135,14 @@ async def init_db():
 async def wipe_database():
     async with db_pool.acquire() as c:
         async with c.transaction():
-            await c.execute("TRUNCATE TABLE users, promocodes, user_promo_uses, mines_games, admins")
+            await c.execute("TRUNCATE TABLE users, promocodes, user_promo_uses, mines_games, admins, "
+                            "web_accounts, web_sessions")
+            await c.execute("ALTER SEQUENCE web_user_seq RESTART")
             for aid in DEFAULT_ADMINS:
                 await c.execute("INSERT INTO admins (user_id) VALUES ($1)", aid)
 
 
 async def touch_user(uid: int, username: Optional[str]):
-    """Регистрирует пользователя (если нового) и возвращает статус бана."""
     async with db_pool.acquire() as c:
         return await c.fetchrow(
             """INSERT INTO users (user_id, username, balance, spent) VALUES ($1,$2,$3,0)
@@ -175,11 +151,15 @@ async def touch_user(uid: int, username: Optional[str]):
             uid, username, START_BALANCE)
 
 
+USER_SQL = ("SELECT user_id, username, balance, spent, is_banned, ban_until, registered_at, streak, "
+            "CASE WHEN last_daily IS NULL THEN NULL "
+            "ELSE EXTRACT(EPOCH FROM (NOW()-last_daily))::float8 END AS ago "
+            "FROM users WHERE user_id=$1")
+
+
 async def get_user_info(uid: int):
     async with db_pool.acquire() as c:
-        return await c.fetchrow(
-            "SELECT user_id, username, balance, spent, is_banned, ban_until, registered_at "
-            "FROM users WHERE user_id=$1", uid)
+        return await c.fetchrow(USER_SQL, uid)
 
 
 async def get_balance(uid: int) -> int:
@@ -188,7 +168,6 @@ async def get_balance(uid: int) -> int:
 
 
 async def admin_adjust(uid: int, delta: int):
-    """Атомарно меняет баланс (не ниже 0). Возвращает (новый_баланс, фактическое_изменение) или None."""
     async with db_pool.acquire() as c:
         async with c.transaction():
             row = await c.fetchrow("SELECT balance FROM users WHERE user_id=$1 FOR UPDATE", uid)
@@ -216,8 +195,9 @@ async def is_admin_db(uid: int) -> bool:
 
 
 async def get_all_users() -> list:
+    """Только настоящие Telegram-пользователи (id > 0) — им можно слать сообщения."""
     async with db_pool.acquire() as c:
-        return [r["user_id"] for r in await c.fetch("SELECT user_id FROM users")]
+        return [r["user_id"] for r in await c.fetch("SELECT user_id FROM users WHERE user_id>0")]
 
 
 async def get_total_users_count() -> int:
@@ -230,7 +210,7 @@ async def find_user_id(identifier: str) -> Optional[int]:
     if not ident:
         return None
     async with db_pool.acquire() as c:
-        if ident.isascii() and ident.isdigit() and len(ident) <= 18:
+        if re.fullmatch(r"-?\d{1,18}", ident):
             return await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", int(ident))
         return await c.fetchval("SELECT user_id FROM users WHERE LOWER(username)=$1", ident.lower())
 
@@ -242,13 +222,85 @@ async def get_top(limit: int = 10):
             "ORDER BY balance DESC, user_id LIMIT $1", limit)
 
 
-def display_name(username, user_id) -> str:
-    return f"@{esc(username)}" if username else f"id {user_id}"
+# ======================= ВЕБ-АККАУНТЫ =======================
+LOGIN_RE = re.compile(r"^[A-Za-z0-9_]{3,20}$")
+
+
+def _hash_pw(password: str) -> str:
+    salt = os.urandom(16)
+    h = hashlib.scrypt(password.encode(), salt=salt, n=2 ** 14, r=8, p=1)
+    return salt.hex() + ":" + h.hex()
+
+
+def _check_pw(password: str, stored: str) -> bool:
+    try:
+        salt_hex, h_hex = stored.split(":")
+        h = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt_hex), n=2 ** 14, r=8, p=1)
+        return hmac.compare_digest(h.hex(), h_hex)
+    except Exception:
+        return False
+
+
+async def register_web(login: str, password: str):
+    """Возвращает user_id или строку-ошибку."""
+    pw_hash = await asyncio.to_thread(_hash_pw, password)
+    try:
+        async with db_pool.acquire() as c:
+            async with c.transaction():
+                if await c.fetchval("SELECT 1 FROM users WHERE LOWER(username)=$1", login.lower()):
+                    return "taken"
+                uid = await c.fetchval("SELECT nextval('web_user_seq')")
+                await c.execute(
+                    "INSERT INTO web_accounts (user_id, login, login_lower, pw_hash) VALUES ($1,$2,$3,$4)",
+                    uid, login, login.lower(), pw_hash)
+                await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,$2,$3,0)",
+                                uid, login, START_BALANCE)
+                return uid
+    except asyncpg.UniqueViolationError:
+        return "taken"
+
+
+async def login_web(login: str, password: str) -> Optional[int]:
+    async with db_pool.acquire() as c:
+        row = await c.fetchrow("SELECT user_id, pw_hash FROM web_accounts WHERE login_lower=$1", login.lower())
+    if not row:
+        return None
+    ok = await asyncio.to_thread(_check_pw, password, row["pw_hash"])
+    return row["user_id"] if ok else None
+
+
+def _tok_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def create_session(uid: int) -> str:
+    token = secrets.token_urlsafe(32)
+    async with db_pool.acquire() as c:
+        await c.execute("DELETE FROM web_sessions WHERE created_at < NOW() - make_interval(days => $1)",
+                        SESSION_DAYS)
+        await c.execute("INSERT INTO web_sessions (token_hash, user_id) VALUES ($1,$2)", _tok_hash(token), uid)
+    return token
+
+
+async def session_user(token: str):
+    async with db_pool.acquire() as c:
+        return await c.fetchrow(
+            "SELECT s.user_id, a.login FROM web_sessions s JOIN web_accounts a ON a.user_id=s.user_id "
+            "WHERE s.token_hash=$1 AND s.created_at > NOW() - make_interval(days => $2)",
+            _tok_hash(token), SESSION_DAYS)
+
+
+async def drop_session(token: str):
+    async with db_pool.acquire() as c:
+        await c.execute("DELETE FROM web_sessions WHERE token_hash=$1", _tok_hash(token))
 
 
 # ======================= ПРОМОКОДЫ =======================
+class _Rollback(Exception):
+    pass
+
+
 async def redeem_promo(uid: int, code: str):
-    """Всё в одной транзакции: нельзя ни продублировать, ни превысить лимит."""
     async with db_pool.acquire() as c:
         async with c.transaction():
             p = await c.fetchrow(
@@ -267,10 +319,6 @@ async def redeem_promo(uid: int, code: str):
             return "ok", p["reward"], bal
 
 
-class _Rollback(Exception):
-    pass
-
-
 async def redeem_promo_safe(uid: int, code: str):
     try:
         return await redeem_promo(uid, code)
@@ -278,7 +326,42 @@ async def redeem_promo_safe(uid: int, code: str):
         return "exhausted", 0, 0
 
 
-# ======================= МИНЫ (состояние в БД) =======================
+# ======================= ЕЖЕДНЕВНЫЙ БОНУС =======================
+def daily_reward(streak: int) -> int:
+    return DAILY_BASE + DAILY_STEP * min(max(streak, 1) - 1, 6)
+
+
+def daily_view(info) -> dict:
+    ago = info["ago"]
+    if ago is None:
+        left, streak = 0, 0
+    else:
+        left = max(0, int(DAILY_COOLDOWN - ago))
+        streak = info["streak"] if ago < DAILY_RESET else 0
+    return {"left": left, "streak": streak, "reward": daily_reward(streak + 1)}
+
+
+async def claim_daily(uid: int):
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            r = await c.fetchrow(
+                "SELECT streak, CASE WHEN last_daily IS NULL THEN NULL "
+                "ELSE EXTRACT(EPOCH FROM (NOW()-last_daily))::float8 END AS ago "
+                "FROM users WHERE user_id=$1 FOR UPDATE", uid)
+            if not r:
+                return "none", 0, 0, 0
+            ago = r["ago"]
+            if ago is not None and ago < DAILY_COOLDOWN:
+                return "wait", int(DAILY_COOLDOWN - ago), 0, 0
+            streak = (r["streak"] + 1) if (ago is not None and ago < DAILY_RESET) else 1
+            reward = daily_reward(streak)
+            bal = await c.fetchval(
+                "UPDATE users SET balance=balance+$1, streak=$2, last_daily=NOW() "
+                "WHERE user_id=$3 RETURNING balance", reward, streak, uid)
+            return "ok", reward, bal, streak
+
+
+# ======================= МИНЫ =======================
 def mines_multiplier(opened: int, diff: int) -> float:
     mult = 1.0
     for i in range(opened):
@@ -360,19 +443,20 @@ async def mines_cashout(uid: int):
             return "ok", st, (payout, bal)
 
 
+async def roll_instant(uid: int, key: str, bet: int):
+    g = INSTANT[key]
+    win = rng.random() < g["chance"]
+    payout = bet * g["mult_pm"] // 1000 if win else 0
+    async with db_pool.acquire() as c:
+        bal = await c.fetchval(
+            "UPDATE users SET balance=balance-$1+$2, spent=spent+$1 "
+            "WHERE user_id=$3 AND balance>=$1 RETURNING balance", bet, payout, uid)
+    if bal is None:
+        return None
+    return win, payout, bal
+
+
 # ======================= СТЕЙТЫ =======================
-class InstantGame(StatesGroup):
-    bet = State()
-
-
-class MinesGame(StatesGroup):
-    bet = State()
-
-
-class PromoEnter(StatesGroup):
-    code = State()
-
-
 class PromoCreate(StatesGroup):
     name = State()
     reward = State()
@@ -434,7 +518,8 @@ async def safe_edit(msg, text: str, kb=None):
 
 
 async def send_safe(uid: int, text: str, plain: bool = False) -> str:
-    """Возвращает 'ok' / 'blocked' / 'failed'."""
+    if uid <= 0:
+        return "blocked"
     for _ in range(2):
         try:
             if plain:
@@ -482,12 +567,10 @@ def main_menu_kb(is_admin: bool) -> InlineKeyboardMarkup:
     rows = []
     if WEBAPP_URL:
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=WEBAPP_URL))
-        rows.append(1)
-    for t, c in [("🎮 Мини-игры в чате", "games_menu"), ("🎟️ Промокод", "enter_promo"),
-                 ("📊 Профиль", "show_profile"), ("🏆 Таблица лидеров", "show_top"),
-                 ("🆔 Мой ID", "show_my_id"), ("🆘 Поддержка", "support_menu")]:
-        b.button(text=t, callback_data=c)
-    rows += [1, 2, 2, 1]
+        b.button(text="🌐 Открыть в браузере", url=WEBAPP_URL)
+        rows += [1, 1]
+    b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
+    rows.append(1)
     if is_admin:
         b.button(text="💀 Админ панель", callback_data="admin_panel")
         rows.append(1)
@@ -495,85 +578,9 @@ def main_menu_kb(is_admin: bool) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def back_kb(target: str = "back_to_main") -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="🔙 Назад", callback_data=target)
-    return b.as_markup()
-
-
 def cancel_kb(target: str = "admin_panel") -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="❌ Отмена", callback_data=target)
-    return b.as_markup()
-
-
-def games_menu_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for t, c in [("💣 Мины", "mines_menu"), ("📈 Апгрейдер", "game_upgrader"),
-                 ("🏀 Баскетбол", "ig:basket:menu"), ("⚽ Футбол", "ig:football:menu"),
-                 ("🔙 Назад", "back_to_main")]:
-        b.button(text=t, callback_data=c)
-    b.adjust(2, 2, 1)
-    return b.as_markup()
-
-
-def bet_kb(prefix: str, back: str) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for amt in BET_PRESETS:
-        b.button(text=f"{amt} 🪙", callback_data=f"{prefix}:{amt}")
-    b.button(text="✍️ Своя ставка", callback_data=f"{prefix}:custom")
-    b.button(text="🔙 Назад", callback_data=back)
-    b.adjust(4, 1, 1)
-    return b.as_markup()
-
-
-def upgrader_menu_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for key in ("upsafe", "uprisk"):
-        g = INSTANT[key]
-        b.button(text=f"{int(g['chance'] * 100)}% · x{g['mult_pm'] / 1000:g}", callback_data=f"ig:{key}:menu")
-    b.button(text="🔙 Назад", callback_data="games_menu")
-    b.adjust(2, 1)
-    return b.as_markup()
-
-
-def mines_difficulty_kb() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for n in MINES_LEVELS:
-        icon = {1: "🟢", 3: "🟡", 5: "🟠", 10: "🔴", 24: "💀"}[n]
-        b.button(text=f"{icon} {n} мин", callback_data=f"mines_diff_{n}")
-    b.button(text="🔙 Назад", callback_data="games_menu")
-    b.adjust(2, 2, 1, 1)
-    return b.as_markup()
-
-
-def mines_active_kb(opened: list, payout: int, mult: float) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for i in range(25):
-        if i in opened:
-            b.button(text="🟩", callback_data="noop")
-        else:
-            b.button(text="⬜️", callback_data=f"mines_open_{i}")
-    rows = [5] * 5
-    if opened:
-        b.button(text=f"💰 Забрать {fmt(payout)} 🪙 (x{mult:.2f})", callback_data="mines_cashout")
-        rows.append(1)
-    b.adjust(*rows)
-    return b.as_markup()
-
-
-def mines_final_kb(opened: list, mines: list, hit: Optional[int] = None) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    for i in range(25):
-        if i in mines:
-            b.button(text="💥" if i == hit else "💣", callback_data="noop")
-        elif i in opened:
-            b.button(text="🟩", callback_data="noop")
-        else:
-            b.button(text="⬜️", callback_data="noop")
-    b.button(text="🔄 Играть снова", callback_data="mines_menu")
-    b.button(text="🔙 Игры", callback_data="games_menu")
-    b.adjust(5, 5, 5, 5, 5, 2)
     return b.as_markup()
 
 
@@ -591,7 +598,7 @@ def admin_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-# ======================= ЗАЩИТА / MIDDLEWARE =======================
+# ======================= MIDDLEWARE / БОТ =======================
 async def access_middleware(handler, event, data):
     user = getattr(event, "from_user", None)
     if user is None or user.is_bot:
@@ -622,8 +629,11 @@ class IsAdmin(Filter):
         return bool(u) and await is_admin_db(u.id)
 
 
-session = AiohttpSession(api=TelegramAPIServer.from_base(API_BASE))
-bot = Bot(token=TOKEN, session=session, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+_props = DefaultBotProperties(parse_mode=ParseMode.HTML)
+if API_BASE:
+    bot = Bot(token=TOKEN, session=AiohttpSession(api=TelegramAPIServer.from_base(API_BASE)), default=_props)
+else:
+    bot = Bot(token=TOKEN, default=_props)
 dp = Dispatcher(storage=MemoryStorage())
 dp.message.outer_middleware(access_middleware)
 dp.callback_query.outer_middleware(access_middleware)
@@ -638,17 +648,16 @@ admin_router.callback_query.filter(IsAdmin())
 async def menu_text(uid: int) -> str:
     return (f"🔮 <b>Главное меню</b>\n\n"
             f"🪙 Баланс: <b>{fmt(await get_balance(uid))}</b>\n"
-            f"🟢 Онлайн: <b>{online_count()}</b>")
+            f"🟢 Онлайн: <b>{online_count()}</b>\n\n"
+            f"Все игры — в мини-приложении 👇")
 
 
-# ======================= СТАРТ / НАВИГАЦИЯ =======================
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message, state: FSMContext):
     await state.clear()
     uid = message.from_user.id
     await message.answer(
-        f"👋 Привет, {esc(message.from_user.first_name)}!\n\n"
-        f"Добро пожаловать в мир азарта. 🪙\n\n{await menu_text(uid)}",
+        f"👋 Привет, {esc(message.from_user.first_name)}!\n\n{await menu_text(uid)}",
         reply_markup=main_menu_kb(await is_admin_db(uid)))
 
 
@@ -658,357 +667,6 @@ async def back_to_main(cb: types.CallbackQuery, state: FSMContext):
     uid = cb.from_user.id
     await safe_edit(cb.message, await menu_text(uid), main_menu_kb(await is_admin_db(uid)))
     await cb.answer()
-
-
-@router.callback_query(F.data == "noop")
-async def noop_cb(cb: types.CallbackQuery):
-    await cb.answer()
-
-
-@router.callback_query(F.data == "show_my_id")
-async def show_my_id(cb: types.CallbackQuery):
-    await safe_edit(cb.message, f"🆔 Твой ID: <code>{cb.from_user.id}</code>", back_kb())
-    await cb.answer()
-
-
-@router.callback_query(F.data == "support_menu")
-async def show_support(cb: types.CallbackQuery):
-    b = InlineKeyboardBuilder()
-    b.button(text="👻 @sardelka", url="https://t.me/sardelka")
-    b.button(text="🔙 Назад", callback_data="back_to_main")
-    b.adjust(1)
-    await safe_edit(cb.message, "🆘 <b>Поддержка</b>\n\nПо всем вопросам пиши сюда:", b.as_markup())
-    await cb.answer()
-
-
-# ======================= ПРОФИЛЬ / ЛИДЕРЫ =======================
-@router.callback_query(F.data == "show_profile")
-async def show_profile(cb: types.CallbackQuery):
-    info = await get_user_info(cb.from_user.id)
-    if not info:
-        return await cb.answer("Ошибка", show_alert=True)
-    reg = info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else "—"
-    await safe_edit(
-        cb.message,
-        f"📊 <b>Профиль</b>\n\n👤 {display_name(info['username'], info['user_id']) if info['username'] else 'без username'}\n"
-        f"🆔 <code>{info['user_id']}</code>\n📅 С нами с: {reg}\n\n"
-        f"🪙 Баланс: <b>{fmt(info['balance'])}</b>\n🎲 Поставлено всего: <b>{fmt(info['spent'])}</b>",
-        back_kb())
-    await cb.answer()
-
-
-@router.callback_query(F.data == "show_top")
-async def show_top(cb: types.CallbackQuery):
-    rows = await get_top(10)
-    text = "🏆 <b>Таблица лидеров</b>\n\n"
-    if not rows:
-        text += "Пока никого нет."
-    medals = ["🥇", "🥈", "🥉"] + ["▫️"] * 7
-    for i, r in enumerate(rows):
-        text += f"{medals[i]} {i + 1}. {display_name(r['username'], r['user_id'])} — {fmt(r['balance'])} 🪙\n"
-    await safe_edit(cb.message, text, back_kb())
-    await cb.answer()
-
-
-# ======================= ПРОМОКОДЫ =======================
-PROMO_ERRORS = {
-    "none": "❌ Такого промокода нет.",
-    "exhausted": "❌ Промокод исчерпан.",
-    "used": "❌ Ты уже использовал этот промокод.",
-}
-
-
-async def handle_promo(message: types.Message, state: FSMContext, code: str):
-    await state.clear()
-    uid = message.from_user.id
-    status, reward, bal = await redeem_promo_safe(uid, code)
-    if status != "ok":
-        return await message.answer(PROMO_ERRORS[status], reply_markup=back_kb())
-    await message.answer(f"🎉 Промокод активирован!\n+{fmt(reward)} 🪙\nБаланс: <b>{fmt(bal)}</b>",
-                         reply_markup=main_menu_kb(await is_admin_db(uid)))
-
-
-@router.message(Command("promo"))
-async def cmd_promo(message: types.Message, state: FSMContext):
-    args = (message.text or "").split(maxsplit=1)
-    if len(args) < 2:
-        return await message.answer("❌ Использование: <code>/promo КОД</code>")
-    await handle_promo(message, state, args[1].strip().upper())
-
-
-@router.callback_query(F.data == "enter_promo")
-async def enter_promo_cb(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await state.set_state(PromoEnter.code)
-    await safe_edit(cb.message, "🎟️ Введи промокод:", cancel_kb("back_to_main"))
-    await cb.answer()
-
-
-@router.message(PromoEnter.code, F.text)
-async def enter_promo_input(message: types.Message, state: FSMContext):
-    await handle_promo(message, state, message.text.strip().upper())
-
-
-# ======================= ИГРЫ: МЕНЮ =======================
-@router.callback_query(F.data == "games_menu")
-async def show_games(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    await safe_edit(cb.message, "🎮 <b>Игровой зал</b>\n\nВыбирай игру:", games_menu_kb())
-    await cb.answer()
-
-
-# ======================= МГНОВЕННЫЕ ИГРЫ (баскет / футбол / апгрейдер) =======================
-def instant_prompt(key: str) -> str:
-    g = INSTANT[key]
-    return (f"<b>{g['title']}</b>\n\nШанс победы: <b>{int(g['chance'] * 100)}%</b>\n"
-            f"Выигрыш: <b>x{g['mult_pm'] / 1000:g}</b>\nМин. ставка: {MIN_BET} 🪙\n\n"
-            f"Выбери ставку:")
-
-
-async def roll_instant(uid: int, key: str, bet: int):
-    """Списание и выплата одним атомарным запросом.
-    Возвращает (win, payout, balance) или None, если не хватает крон."""
-    g = INSTANT[key]
-    win = rng.random() < g["chance"]
-    payout = bet * g["mult_pm"] // 1000 if win else 0
-    async with db_pool.acquire() as c:
-        bal = await c.fetchval(
-            "UPDATE users SET balance=balance-$1+$2, spent=spent+$1 "
-            "WHERE user_id=$3 AND balance>=$1 RETURNING balance", bet, payout, uid)
-    if bal is None:
-        return None
-    return win, payout, bal
-
-
-async def play_instant(uid: int, key: str, bet: int):
-    g = INSTANT[key]
-    roll = await roll_instant(uid, key, bet)
-    if roll is None:
-        return None
-    win, payout, bal = roll
-    phrase = rng.choice(g["win"] if win else g["lose"])
-    if win:
-        text = (f"{phrase}\n\n🏆 <b>Победа!</b> +{fmt(payout - bet)} 🪙 (x{g['mult_pm'] / 1000:g})\n"
-                f"🪙 Баланс: <b>{fmt(bal)}</b>")
-    else:
-        text = f"{phrase}\n\n💀 <b>Проигрыш.</b> -{fmt(bet)} 🪙\n🪙 Баланс: <b>{fmt(bal)}</b>"
-    b = InlineKeyboardBuilder()
-    b.button(text=f"🔄 Ещё раз ({fmt(bet)})", callback_data=f"ig:{key}:{bet}")
-    b.button(text="✏️ Другая ставка", callback_data=f"ig:{key}:menu")
-    b.button(text="🔙 Игры", callback_data="games_menu")
-    b.adjust(1)
-    return text, b.as_markup()
-
-
-@router.callback_query(F.data == "game_upgrader")
-async def upgrader_menu(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    lines = []
-    for key in ("upsafe", "uprisk"):
-        g = INSTANT[key]
-        lines.append(f"• Шанс <b>{int(g['chance'] * 100)}%</b> → x{g['mult_pm'] / 1000:g}")
-    await safe_edit(cb.message, "📈 <b>Апгрейдер</b>\n\nВыбери режим:\n" + "\n".join(lines), upgrader_menu_kb())
-    await cb.answer()
-
-
-@router.callback_query(F.data.startswith("ig:"))
-async def instant_cb(cb: types.CallbackQuery, state: FSMContext):
-    parts = cb.data.split(":")
-    if len(parts) != 3 or parts[1] not in INSTANT:
-        return await cb.answer()
-    key, arg = parts[1], parts[2]
-    g = INSTANT[key]
-
-    if arg == "menu":
-        await state.clear()
-        await safe_edit(cb.message, instant_prompt(key), bet_kb(f"ig:{key}", g["back"]))
-        return await cb.answer()
-
-    if arg == "custom":
-        await state.clear()
-        await state.set_state(InstantGame.bet)
-        await state.update_data(key=key)
-        await safe_edit(cb.message, f"✍️ Введи сумму ставки (от {MIN_BET}):", cancel_kb(f"ig:{key}:menu"))
-        return await cb.answer()
-
-    bet = parse_amount(arg, MIN_BET)
-    if bet is None:
-        return await cb.answer("Неверная ставка", show_alert=True)
-    await state.clear()
-    res = await play_instant(cb.from_user.id, key, bet)
-    if res is None:
-        return await cb.answer("❌ Недостаточно крон!", show_alert=True)
-    await safe_edit(cb.message, *res)
-    await cb.answer()
-
-
-@router.message(InstantGame.bet, F.text)
-async def instant_bet_input(message: types.Message, state: FSMContext):
-    key = (await state.get_data()).get("key")
-    if key not in INSTANT:
-        await state.clear()
-        return await message.answer("Сессия устарела.", reply_markup=games_menu_kb())
-    bet = parse_amount(message.text, MIN_BET)
-    if bet is None:
-        return await message.answer(f"❌ Введи целое число от {MIN_BET}.")
-    res = await play_instant(message.from_user.id, key, bet)
-    if res is None:
-        return await message.answer("❌ Недостаточно крон! Введи другую сумму.")
-    await state.clear()
-    await message.answer(*res)
-
-
-# ======================= МИНЫ =======================
-def mines_text(g: dict) -> str:
-    n = len(g["opened"])
-    mult = mines_multiplier(n, g["diff"])
-    text = (f"💣 <b>Мины</b> · мин: {g['diff']}\n💰 Ставка: {fmt(g['bet'])} 🪙\n"
-            f"📈 Множитель: <b>x{mult:.2f}</b>\n")
-    if n:
-        text += f"💵 Забрать сейчас: <b>{fmt(mines_payout(g['bet'], n, g['diff']))}</b> 🪙"
-    else:
-        text += "Открывай клетки!"
-    return text
-
-
-def mines_active_view(g: dict):
-    n = len(g["opened"])
-    mult = mines_multiplier(n, g["diff"])
-    return mines_text(g), mines_active_kb(g["opened"], mines_payout(g["bet"], n, g["diff"]), mult)
-
-
-@router.callback_query(F.data == "mines_menu")
-async def mines_menu(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    g = await fetch_mines(cb.from_user.id)
-    if g:
-        await safe_edit(cb.message, *mines_active_view(g))
-    else:
-        await safe_edit(cb.message, "💣 <b>Игра «Мины»</b>\n\nВыбери сложность:", mines_difficulty_kb())
-    await cb.answer()
-
-
-@router.callback_query(F.data.startswith("mines_diff_"))
-async def mines_difficulty(cb: types.CallbackQuery, state: FSMContext):
-    await state.clear()
-    try:
-        diff = int(cb.data.replace("mines_diff_", ""))
-    except ValueError:
-        return await cb.answer()
-    if diff not in MINES_LEVELS:
-        return await cb.answer()
-    g = await fetch_mines(cb.from_user.id)
-    if g:
-        await safe_edit(cb.message, *mines_active_view(g))
-        return await cb.answer("У тебя уже есть активная игра!", show_alert=True)
-    await safe_edit(cb.message, f"💣 Режим: <b>{diff} мин</b>\nМин. ставка: {MIN_BET} 🪙\n\nВыбери ставку:",
-                    bet_kb(f"mb:{diff}", "mines_menu"))
-    await cb.answer()
-
-
-async def begin_mines(uid: int, diff: int, bet: int):
-    """Возвращает (текст, клавиатура) или строку-ошибку."""
-    res = await start_mines(uid, diff, bet)
-    if res == "funds":
-        return "funds"
-    if res == "active":
-        g = await fetch_mines(uid)
-        return mines_active_view(g) if g else "funds"
-    return mines_active_view(res)
-
-
-@router.callback_query(F.data.startswith("mb:"))
-async def mines_bet_cb(cb: types.CallbackQuery, state: FSMContext):
-    parts = cb.data.split(":")
-    if len(parts) != 3 or not parts[1].isdigit() or int(parts[1]) not in MINES_LEVELS:
-        return await cb.answer()
-    diff, arg = int(parts[1]), parts[2]
-
-    if arg == "custom":
-        await state.clear()
-        await state.set_state(MinesGame.bet)
-        await state.update_data(diff=diff)
-        await safe_edit(cb.message, f"✍️ Введи сумму ставки (от {MIN_BET}):", cancel_kb("mines_menu"))
-        return await cb.answer()
-
-    bet = parse_amount(arg, MIN_BET)
-    if bet is None:
-        return await cb.answer("Неверная ставка", show_alert=True)
-    await state.clear()
-    res = await begin_mines(cb.from_user.id, diff, bet)
-    if res == "funds":
-        return await cb.answer("❌ Недостаточно крон!", show_alert=True)
-    await safe_edit(cb.message, *res)
-    await cb.answer()
-
-
-@router.message(MinesGame.bet, F.text)
-async def mines_bet_input(message: types.Message, state: FSMContext):
-    diff = (await state.get_data()).get("diff")
-    if diff not in MINES_LEVELS:
-        await state.clear()
-        return await message.answer("Сессия устарела.", reply_markup=games_menu_kb())
-    bet = parse_amount(message.text, MIN_BET)
-    if bet is None:
-        return await message.answer(f"❌ Введи целое число от {MIN_BET}.")
-    res = await begin_mines(message.from_user.id, diff, bet)
-    if res == "funds":
-        return await message.answer("❌ Недостаточно крон! Введи другую сумму.")
-    await state.clear()
-    await message.answer(*res)
-
-
-@router.callback_query(F.data.startswith("mines_open_"))
-async def mines_open_cell(cb: types.CallbackQuery):
-    uid = cb.from_user.id
-    try:
-        idx = int(cb.data.replace("mines_open_", ""))
-    except ValueError:
-        return await cb.answer()
-    if not 0 <= idx < 25:
-        return await cb.answer()
-
-    status, g, extra = await mines_open(uid, idx)
-
-    if status == "none":
-        await safe_edit(cb.message, "🎮 <b>Игровой зал</b>", games_menu_kb())
-        return await cb.answer("Игра не найдена или уже завершена.", show_alert=True)
-    if status == "dup":
-        return await cb.answer("Уже открыто.")
-    if status == "boom":
-        await safe_edit(
-            cb.message,
-            f"💥 <b>БАБАХ!</b>\n\nСтавка {fmt(g['bet'])} 🪙 сгорела.\n🪙 Баланс: <b>{fmt(extra)}</b>",
-            mines_final_kb(g["opened"], g["mines"], hit=idx))
-        return await cb.answer("Взрыв!")
-    if status == "win":
-        payout, bal = extra
-        await safe_edit(
-            cb.message,
-            f"🎉 <b>ПОБЕДА!</b> Ты открыл все безопасные клетки.\n\nВыигрыш: <b>{fmt(payout)}</b> 🪙\n"
-            f"🪙 Баланс: <b>{fmt(bal)}</b>",
-            mines_final_kb(g["opened"], g["mines"]))
-        return await cb.answer("Максимум!")
-    await safe_edit(cb.message, *mines_active_view(g))
-    await cb.answer("Безопасно!")
-
-
-@router.callback_query(F.data == "mines_cashout")
-async def mines_cashout_cb(cb: types.CallbackQuery):
-    status, g, extra = await mines_cashout(cb.from_user.id)
-    if status == "none":
-        await safe_edit(cb.message, "🎮 <b>Игровой зал</b>", games_menu_kb())
-        return await cb.answer("Игра не найдена или уже завершена.", show_alert=True)
-    if status == "empty":
-        return await cb.answer("Открой хотя бы одну клетку!", show_alert=True)
-    payout, bal = extra
-    mult = mines_multiplier(len(g["opened"]), g["diff"])
-    await safe_edit(
-        cb.message,
-        f"💰 <b>Забрано!</b>\n\nМножитель: <b>x{mult:.2f}</b>\nВыигрыш: <b>{fmt(payout)}</b> 🪙\n"
-        f"🪙 Баланс: <b>{fmt(bal)}</b>",
-        mines_final_kb(g["opened"], g["mines"]))
-    await cb.answer("Успел!")
 
 
 # ======================= АДМИН ПАНЕЛЬ =======================
@@ -1023,12 +681,10 @@ async def admin_panel(cb: types.CallbackQuery, state: FSMContext):
 async def admin_users_count(cb: types.CallbackQuery):
     await safe_edit(cb.message,
                     f"👥 <b>Статистика</b>\n\nВсего пользователей: <b>{await get_total_users_count()}</b>\n"
-                    f"🟢 Онлайн сейчас: <b>{online_count()}</b>",
-                    admin_kb())
+                    f"🟢 Онлайн сейчас: <b>{online_count()}</b>", admin_kb())
     await cb.answer()
 
 
-# ---- выдать / отобрать ----
 @admin_router.callback_query(F.data.in_({"admin_give", "admin_take"}))
 async def admin_give_take(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1069,7 +725,6 @@ async def admin_amount_input(message: types.Message, state: FSMContext):
         await send_safe(d["target"], f"🪓 С твоего баланса списано {fmt(-actual)} 🪙.")
 
 
-# ---- всем ----
 @admin_router.callback_query(F.data == "admin_give_all")
 async def admin_give_all(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1087,7 +742,8 @@ async def admin_give_all_input(message: types.Message, state: FSMContext):
     async with db_pool.acquire() as c:
         await c.execute("UPDATE users SET balance=balance+$1", a)
     users = await get_all_users()
-    await message.answer(f"✅ Начислено по {fmt(a)} 🪙 для {len(users)} пользователей.", reply_markup=admin_kb())
+    await message.answer(f"✅ Начислено по {fmt(a)} 🪙 всем ({await get_total_users_count()} игроков).",
+                         reply_markup=admin_kb())
     spawn(mass_send(users, f"🎁 Дар! +{fmt(a)} 🪙"))
 
 
@@ -1108,11 +764,10 @@ async def admin_take_all_input(message: types.Message, state: FSMContext):
     async with db_pool.acquire() as c:
         await c.execute("UPDATE users SET balance=GREATEST(0, balance-$1)", a)
     users = await get_all_users()
-    await message.answer(f"✅ Списано до {fmt(a)} 🪙 у {len(users)} пользователей.", reply_markup=admin_kb())
+    await message.answer(f"✅ Списано до {fmt(a)} 🪙 у всех.", reply_markup=admin_kb())
     spawn(mass_send(users, f"🪓 Администрация списала с баланса до {fmt(a)} 🪙"))
 
 
-# ---- бан / разбан ----
 @admin_router.callback_query(F.data == "admin_ban")
 async def admin_ban_start(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1166,7 +821,6 @@ async def admin_unban_input(message: types.Message, state: FSMContext):
     await send_safe(t, "🕊️ Ты разбанен! Добро пожаловать обратно.")
 
 
-# ---- рассылка ----
 @admin_router.callback_query(F.data == "admin_broadcast")
 async def admin_broadcast_start(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1183,7 +837,7 @@ async def admin_broadcast_text(message: types.Message, state: FSMContext):
     b.button(text="✅ Отправить всем", callback_data="broadcast_confirm_yes")
     b.button(text="❌ Отмена", callback_data="admin_panel")
     b.adjust(1)
-    await message.answer("📝 <b>Предпросмотр:</b>", reply_markup=None)
+    await message.answer("📝 <b>Предпросмотр:</b>")
     await message.answer(message.text, parse_mode=None)
     await message.answer("Отправить всем?", reply_markup=b.as_markup())
 
@@ -1200,7 +854,6 @@ async def admin_broadcast_confirm(cb: types.CallbackQuery, state: FSMContext):
     spawn(run_broadcast(cb.from_user.id, text, users))
 
 
-# ---- создание промокода ----
 @admin_router.callback_query(F.data == "admin_create_promo")
 async def admin_create_promo_start(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1247,7 +900,6 @@ async def promo_limit(message: types.Message, state: FSMContext):
                          reply_markup=admin_kb())
 
 
-# ---- баланс / профиль ----
 @admin_router.callback_query(F.data == "admin_check_bal")
 async def admin_check_bal(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1283,14 +935,13 @@ async def admin_check_profile_input(message: types.Message, state: FSMContext):
     status = "🚫 Забанен" if info["is_banned"] else "✅ Активен"
     reg = info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else "—"
     uname = f"@{esc(info['username'])}" if info["username"] else "без username"
+    kind = "Telegram" if t > 0 else "Веб-аккаунт"
     await message.answer(
-        f"📊 <b>Профиль игрока</b>\n\n👤 {uname}\n🆔 <code>{t}</code>\n📅 Регистрация: {reg}\n\n"
+        f"📊 <b>Профиль игрока</b>\n\n👤 {uname} ({kind})\n🆔 <code>{t}</code>\n📅 Регистрация: {reg}\n\n"
         f"🪙 Баланс: <b>{fmt(info['balance'])}</b>\n🎲 Поставлено всего: <b>{fmt(info['spent'])}</b>\n"
-        f"🚦 Статус: {status}",
-        reply_markup=admin_kb())
+        f"🚦 Статус: {status}", reply_markup=admin_kb())
 
 
-# ---- выдать админку ----
 @admin_router.callback_query(F.data == "admin_grant")
 async def admin_grant(cb: types.CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1302,8 +953,8 @@ async def admin_grant(cb: types.CallbackQuery, state: FSMContext):
 @admin_router.message(GrantAdmin.target_id, F.text)
 async def admin_grant_input(message: types.Message, state: FSMContext):
     t = await find_user_id(message.text)
-    if not t:
-        return await message.answer("❌ Не найден в базе (пользователь должен запустить бота).",
+    if not t or t < 0:
+        return await message.answer("❌ Не найден (нужен Telegram-пользователь, запускавший бота).",
                                     reply_markup=cancel_kb())
     await state.clear()
     async with db_pool.acquire() as c:
@@ -1311,15 +962,14 @@ async def admin_grant_input(message: types.Message, state: FSMContext):
     await message.answer(f"✅ <code>{t}</code> теперь админ!", reply_markup=admin_kb())
 
 
-# ---- снос БД ----
 @admin_router.callback_query(F.data == "admin_wipe_db")
 async def admin_wipe_db(cb: types.CallbackQuery):
     b = InlineKeyboardBuilder()
     b.button(text="⚠️ ДА, СНЕСТИ ВСЁ", callback_data="admin_wipe_db_confirm")
     b.button(text="❌ Отмена", callback_data="admin_panel")
     b.adjust(1)
-    await safe_edit(cb.message, "💣 <b>ВНИМАНИЕ!</b>\n\nВсе данные (игроки, балансы, промокоды) будут удалены. Ты уверен?",
-                    b.as_markup())
+    await safe_edit(cb.message, "💣 <b>ВНИМАНИЕ!</b>\n\nВсе данные (игроки, балансы, промокоды, веб-аккаунты) "
+                                "будут удалены. Ты уверен?", b.as_markup())
     await cb.answer()
 
 
@@ -1337,7 +987,6 @@ async def admin_wipe_db_confirm(cb: types.CallbackQuery):
 # ======================= ЗАПАСНЫЕ ХЕНДЛЕРЫ =======================
 @fallback_router.callback_query()
 async def stale_callback(cb: types.CallbackQuery, state: FSMContext):
-    """Старые/удалённые кнопки (квесты, ракета и т.д.) и админ-кнопки у не-админов."""
     await state.clear()
     uid = cb.from_user.id
     await safe_edit(cb.message, await menu_text(uid), main_menu_kb(await is_admin_db(uid)))
@@ -1354,7 +1003,7 @@ dp.include_router(admin_router)
 dp.include_router(fallback_router)
 
 
-# ======================= WEB API ДЛЯ MINI APP =======================
+# ======================= WEB API =======================
 class ApiError(Exception):
     def __init__(self, code: str):
         super().__init__(code)
@@ -1362,7 +1011,6 @@ class ApiError(Exception):
 
 
 def validate_init_data(init_data: str) -> Optional[dict]:
-    """Проверка подписи Telegram WebApp initData. Возвращает dict пользователя или None."""
     if not init_data:
         return None
     try:
@@ -1387,21 +1035,37 @@ def validate_init_data(init_data: str) -> Optional[dict]:
     return user
 
 
+async def authenticate(request: web.Request):
+    """Возвращает (uid, username) или None. Telegram initData ИЛИ веб-токен."""
+    init = request.headers.get("X-Init-Data", "")
+    if init:
+        u = validate_init_data(init)
+        return (int(u["id"]), u.get("username")) if u else None
+    tok = request.headers.get("X-Token", "")
+    if tok:
+        row = await session_user(tok)
+        return (row["user_id"], row["login"]) if row else None
+    return None
+
+
+async def read_json(request: web.Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 def api_route(fn):
     async def wrapper(request: web.Request):
-        user = validate_init_data(request.headers.get("X-Init-Data", ""))
-        if not user:
-            return web.json_response({"error": "auth"}, status=401)
-        uid = int(user["id"])
-        mark_online(uid)
         try:
-            body = await request.json()
-        except Exception:
-            body = {}
-        if not isinstance(body, dict):
-            body = {}
-        try:
-            row = await touch_user(uid, user.get("username"))
+            auth = await authenticate(request)
+            if not auth:
+                return web.json_response({"error": "auth"}, status=401)
+            uid, uname = auth
+            mark_online(uid)
+            body = await read_json(request)
+            row = await touch_user(uid, uname)
             if row["is_banned"]:
                 if row["ban_until"] and datetime.now() > row["ban_until"]:
                     await set_ban_status(uid, False)
@@ -1415,6 +1079,76 @@ def api_route(fn):
             return web.json_response({"error": "server"}, status=500)
         return web.json_response(data)
     return wrapper
+
+
+auth_hits: dict = {}
+
+
+def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
+    ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote or "?")
+    now = time.time()
+    hits = [t for t in auth_hits.get(ip, []) if now - t < window]
+    if len(hits) >= limit:
+        auth_hits[ip] = hits
+        return False
+    hits.append(now)
+    auth_hits[ip] = hits
+    if len(auth_hits) > 5000:
+        for k in [k for k, v in auth_hits.items() if not v or now - v[-1] > window]:
+            auth_hits.pop(k, None)
+    return True
+
+
+def err(code: str, status: int = 400):
+    return web.json_response({"error": code}, status=status)
+
+
+async def auth_register(request: web.Request):
+    if not rate_ok(request):
+        return err("rate", 429)
+    b = await read_json(request)
+    login, pw = str(b.get("login", "")).strip(), str(b.get("password", ""))
+    if not LOGIN_RE.match(login):
+        return err("bad_login")
+    if not (6 <= len(pw) <= 64):
+        return err("bad_password")
+    try:
+        res = await register_web(login, pw)
+        if res == "taken":
+            return err("taken")
+        token = await create_session(res)
+    except Exception:
+        log.exception("register")
+        return err("server", 500)
+    return web.json_response({"token": token})
+
+
+async def auth_login(request: web.Request):
+    if not rate_ok(request):
+        return err("rate", 429)
+    b = await read_json(request)
+    login, pw = str(b.get("login", "")).strip(), str(b.get("password", ""))
+    if not LOGIN_RE.match(login) or not pw or len(pw) > 64:
+        return err("wrong")
+    try:
+        uid = await login_web(login, pw)
+        if uid is None:
+            return err("wrong")
+        token = await create_session(uid)
+    except Exception:
+        log.exception("login")
+        return err("server", 500)
+    return web.json_response({"token": token})
+
+
+async def auth_logout(request: web.Request):
+    tok = request.headers.get("X-Token", "")
+    if tok:
+        try:
+            await drop_session(tok)
+        except Exception:
+            log.exception("logout")
+    return web.json_response({"ok": True})
 
 
 def public_config() -> dict:
@@ -1450,15 +1184,25 @@ async def api_me(uid: int, body: dict):
                  "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None},
         "config": public_config(),
         "mines": mines_view(g) if g else None,
+        "daily": daily_view(info),
         "online": online_count(),
         "total": await get_total_users_count(),
     }
 
 
 async def api_ping(uid: int, body: dict):
-    """Лёгкий «пульс»: держит пользователя онлайн и отдаёт счётчики."""
     return {"online": online_count(), "total": await get_total_users_count(),
             "balance": await get_balance(uid)}
+
+
+async def api_daily(uid: int, body: dict):
+    status, a, bal, streak = await claim_daily(uid)
+    if status == "wait":
+        return {"status": "wait", "left": a}
+    if status != "ok":
+        raise ApiError("bad_request")
+    return {"status": "ok", "reward": a, "balance": bal, "streak": streak,
+            "left": DAILY_COOLDOWN, "next": daily_reward(streak + 1)}
 
 
 async def api_instant(uid: int, body: dict):
@@ -1542,6 +1286,10 @@ async def api_promo(uid: int, body: dict):
     return {"status": status, "reward": reward, "balance": bal}
 
 
+async def healthcheck(request):
+    return web.Response(text="OK")
+
+
 async def index_page(request: web.Request):
     if INDEX_FILE.exists():
         return web.FileResponse(INDEX_FILE, headers={"Cache-Control": "no-cache"})
@@ -1552,18 +1300,31 @@ def build_web_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", index_page)
     app.router.add_get("/healthcheck", healthcheck)
-    for name, fn in (("me", api_me), ("ping", api_ping), ("instant", api_instant), ("mines/state", api_mines_state),
-                     ("mines/start", api_mines_start), ("mines/open", api_mines_open),
-                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
+    app.router.add_head("/healthcheck", healthcheck)
+    app.router.add_post("/api/auth/register", auth_register)
+    app.router.add_post("/api/auth/login", auth_login)
+    app.router.add_post("/api/auth/logout", auth_logout)
+    for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
+                     ("mines/state", api_mines_state), ("mines/start", api_mines_start),
+                     ("mines/open", api_mines_open), ("mines/cashout", api_mines_cashout),
+                     ("top", api_top), ("promo", api_promo)):
         app.router.add_post(f"/api/{name}", api_route(fn))
     return app
 
 
+async def start_web_server():
+    runner = web.AppRunner(build_web_app())
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    await web.TCPSite(runner, "0.0.0.0", port).start()
+    log.info(f"Web server started on port {port}")
+
+
 # ======================= MAIN =======================
 async def main():
-    await start_web_server()
     log.info("Подключение к БД...")
     await init_db()
+    await start_web_server()
     log.info("Бот запущен!")
     if WEBAPP_URL:
         try:
