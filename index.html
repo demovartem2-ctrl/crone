@@ -225,14 +225,31 @@ const hapTap = () => { try { tg.HapticFeedback.impactOccurred('light'); } catch 
 
 const ERR = {
   funds: 'Недостаточно крон', banned: 'Ты забанен',
-  auth: 'Сессия Telegram устарела — закрой мини-апп и открой снова',
+  auth: 'Сессия устарела — обнови страницу',
   bad_bet: 'Неверная ставка', no_game: 'Игра уже завершена', empty: 'Сначала открой хотя бы одну клетку',
   active: 'У тебя уже есть активная игра', bad_request: 'Неверный запрос', server: 'Ошибка сервера, попробуй позже'
 };
 
+// Без Telegram аккаунт создаётся сам (гость): токен хранится в браузере, регистрация не нужна
+let TOKEN = '';
+try { TOKEN = localStorage.getItem('guest') || ''; } catch (e) {}
+function setToken(t) {
+  TOKEN = t || '';
+  try { if (t) localStorage.setItem('guest', t); else localStorage.removeItem('guest'); } catch (e) {}
+}
+async function ensureGuest() {
+  if (INIT || TOKEN) return;
+  let r, d = {};
+  try { r = await fetch('/api/auth/guest', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); }
+  catch (e) { throw new Error('Нет связи с сервером'); }
+  try { d = await r.json(); } catch (e) {}
+  if (!r.ok || !d.token) throw new Error(d.error === 'rate' ? 'Слишком много новых аккаунтов, попробуй позже' : 'Не удалось создать аккаунт');
+  setToken(d.token);
+}
+
 async function api(path, body = {}) {
   const headers = {'Content-Type': 'application/json'};
-  if (INIT) headers['X-Init-Data'] = INIT;
+  if (INIT) headers['X-Init-Data'] = INIT; else if (TOKEN) headers['X-Token'] = TOKEN;
   let r;
   try { r = await fetch('/api/' + path, {method: 'POST', headers, body: JSON.stringify(body)}); }
   catch (e) { throw new Error('Нет связи с сервером'); }
@@ -347,15 +364,6 @@ async function pingLoop() {
     $('#honl').innerHTML = onlHtml();
     const t = $('#heroTotal'); if (t) t.textContent = `👥 ${fmt(S.total)} игроков`;
   } catch (e) { if (e.code === 'banned') toast(e.message); }
-}
-
-/* ---------- вне Telegram ---------- */
-function showAuth() {
-  $('#app').classList.add('noauth');
-  $('#main').innerHTML = `<div class="view auth">
-    <div class="prof"><div class="av">🪙</div><h2>Кроны</h2>
-    <small>Открой игру через Telegram-бота.<br>Аккаунт создаётся автоматически, регистрация не нужна.</small></div>
-  </div>`;
 }
 
 /* ---------- навигация ---------- */
@@ -856,7 +864,7 @@ function renderProfile() {
       <small>${u.username ? '@' + esc(u.username) : 'без username'}</small>
     </div>
     <div class="idcard">
-      <div><small>Твой ID</small><b>${esc(u.display_id)}</b></div>
+      <div><small>${INIT ? 'Твой ID' : 'Твой ID · аккаунт этого браузера'}</small><b>${esc(u.display_id)}</b></div>
       <button class="btn" data-act="copyid">Копировать</button>
     </div>
     <div class="stats">
@@ -964,9 +972,14 @@ async function boot() {
 }
 
 (async function init() {
-  if (!INIT) return showAuth();
-  try { await boot(); }
-  catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`; }
+  try {
+    await ensureGuest();
+    try { await boot(); }
+    catch (e) {
+      if (e.code === 'auth' && !INIT) { setToken(''); await ensureGuest(); await boot(); }   // токен потерян: новый аккаунт
+      else throw e;
+    }
+  } catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`; }
 })();
 </script>
 </body>
