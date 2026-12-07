@@ -24,8 +24,9 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError,
                                 TelegramRetryAfter)
-from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup, MenuButtonWebApp, WebAppInfo
+from aiogram.filters import Command, CommandObject
+from aiogram.types import (BotCommand, BotCommandScopeChat, InlineKeyboardMarkup, MenuButtonWebApp,
+                           WebAppInfo)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
 
@@ -333,6 +334,8 @@ async def init_db():
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS guest_accounts (user_id BIGINT PRIMARY KEY, "
                         "token_hash TEXT UNIQUE NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("CREATE TABLE IF NOT EXISTS admin_log (id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT NOW(), "
+                        "admin_id BIGINT, action TEXT, target BIGINT, detail TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("DELETE FROM admins")          # админы теперь только по username
@@ -409,6 +412,34 @@ async def set_ban_status(uid: int, status: bool, minutes: int = 0):
         else:
             await c.execute("UPDATE users SET is_banned=FALSE, ban_until=NULL WHERE user_id=$1", uid)
     status_cache.pop(uid, None)
+
+
+async def log_admin(admin_id: int, action: str, target: Optional[int] = None, detail: str = ""):
+    try:
+        async with db_pool.acquire() as c:
+            await c.execute("INSERT INTO admin_log (admin_id, action, target, detail) VALUES ($1,$2,$3,$4)",
+                            admin_id, action, target, (detail or "")[:200])
+    except Exception:
+        log.exception("admin_log")
+
+
+async def set_balance(uid: int, value: int):
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            row = await c.fetchrow("SELECT balance FROM users WHERE user_id=$1 FOR UPDATE", uid)
+            if not row:
+                return None
+            await c.execute("UPDATE users SET balance=$1 WHERE user_id=$2", value, uid)
+            return row["balance"], value
+
+
+async def reset_user(uid: int):
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            await c.execute("DELETE FROM mines_games WHERE user_id=$1", uid)
+            return await c.fetchval(
+                "UPDATE users SET balance=$1, spent=0, streak=0, last_daily=NULL WHERE user_id=$2 RETURNING balance",
+                START_BALANCE, uid)
 
 
 async def get_all_users() -> list:
@@ -703,6 +734,10 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
+    b.button(text="🎁 Бонус", callback_data="m:daily")
+    b.button(text="🏆 Топ", callback_data="m:top")
+    b.button(text="👤 Профиль", callback_data="m:profile")
+    rows.append(3)
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
     rows.append(1)
     b.adjust(*rows)
@@ -717,6 +752,8 @@ async def access_middleware(handler, event, data):
     spawn(record_bot_seen(user.id, user.username))
     spawn(set_personal_menu(user.id))
     await claim_admin_by_username(user.id, user.username)
+    if is_admin(user.id):
+        spawn(set_admin_commands(user.id))
     banned, until = await user_status(user.id, user.username)
     if banned and not is_admin(user.id):
         if isinstance(event, types.CallbackQuery):
@@ -801,6 +838,347 @@ async def cmd_admin(message: types.Message):
     await message.answer("💀 <b>Админ-панель</b>", reply_markup=b.as_markup())
 
 
+# ---------- команды бота ----------
+USER_COMMANDS = [
+    BotCommand(command="start", description="🏠 Главное меню"),
+    BotCommand(command="balance", description="🪙 Мой баланс"),
+    BotCommand(command="daily", description="🎁 Ежедневный бонус"),
+    BotCommand(command="top", description="🏆 Таблица лидеров"),
+    BotCommand(command="promo", description="🎟 Активировать промокод"),
+    BotCommand(command="profile", description="👤 Мой профиль"),
+    BotCommand(command="id", description="🆔 Мой ID"),
+    BotCommand(command="help", description="📖 Список команд"),
+]
+ADMIN_COMMANDS = USER_COMMANDS + [
+    BotCommand(command="admin", description="💀 Админ-панель"),
+    BotCommand(command="give", description="🪄 Выдать кроны: ID сумма"),
+    BotCommand(command="take", description="🪓 Отобрать кроны: ID сумма"),
+    BotCommand(command="setbal", description="🎯 Установить баланс: ID сумма"),
+    BotCommand(command="user", description="🔎 Профиль игрока: ID"),
+    BotCommand(command="ban", description="🔨 Бан: ID [минут]"),
+    BotCommand(command="unban", description="🕊 Разбан: ID"),
+    BotCommand(command="reset", description="♻️ Сбросить игрока: ID"),
+    BotCommand(command="msg", description="✉️ Написать игроку: ID текст"),
+    BotCommand(command="giveall", description="👥 Выдать всем: сумма да"),
+    BotCommand(command="stats", description="📊 Статистика"),
+    BotCommand(command="broadcast", description="📣 Рассылка: текст"),
+    BotCommand(command="promos", description="🎟 Список промокодов"),
+    BotCommand(command="newpromo", description="➕ Новый промокод: КОД награда лимит"),
+    BotCommand(command="delpromo", description="🗑 Удалить промокод: КОД"),
+]
+cmd_set_ts: dict = {}
+
+
+async def setup_commands():
+    try:
+        await bot.set_my_commands(USER_COMMANDS)
+    except Exception as e:
+        log.warning("set_my_commands: %s", e)
+
+
+async def set_admin_commands(uid: int):
+    now = time.time()
+    if uid <= 0 or now - cmd_set_ts.get(uid, 0) < 3600:
+        return
+    cmd_set_ts[uid] = now
+    try:
+        await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=uid))
+    except Exception as e:
+        log.warning("admin commands %s: %s", uid, e)
+
+
+MEDALS = ["🥇", "🥈", "🥉"]
+
+
+def fmt_left(sec: int) -> str:
+    h, m = sec // 3600, (sec % 3600) // 60
+    return f"{h} ч {m} мин" if h else f"{max(1, m)} мин"
+
+
+async def balance_text(uid: int) -> str:
+    return f"🪙 Баланс: <b>{fmt(await get_balance(uid))}</b>"
+
+
+async def daily_text(uid: int) -> str:
+    status, a, bal, streak = await claim_daily(uid)
+    if status == "wait":
+        return f"⏳ Следующий бонус через <b>{fmt_left(a)}</b>"
+    if status != "ok":
+        return "❌ Не удалось получить бонус, нажми /start"
+    return (f"🎁 Бонус получен: <b>+{fmt(a)}</b> 🪙\n🔥 Серия: <b>{streak}</b>\n"
+            f"🪙 Баланс: <b>{fmt(bal)}</b>")
+
+
+async def top_text(uid: int) -> str:
+    rows = await get_top(10)
+    if not rows:
+        return "🏆 Пока никого нет — стань первым!"
+    lines = []
+    for i, r in enumerate(rows):
+        mark = MEDALS[i] if i < 3 else f"{i + 1}."
+        name = f"@{esc(r['username'])}" if r["username"] else f"ID {display_id(r['user_id'])}"
+        lines.append(f"{mark} {name} — <b>{fmt(r['balance'])}</b>" + (" 👈" if r["user_id"] == uid else ""))
+    return "🏆 <b>Таблица лидеров</b>\n\n" + "\n".join(lines)
+
+
+async def profile_text(uid: int) -> str:
+    info = await get_user_info(uid)
+    if not info:
+        return "❌ Профиль не найден, нажми /start"
+    d = daily_view(info)
+    reg = info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else "—"
+    bonus = "готов — /daily" if d["left"] == 0 else f"через {fmt_left(d['left'])}"
+    return (f"👤 <b>Профиль</b>\n\n🆔 ID: <code>{display_id(uid)}</code>\n"
+            f"🪙 Баланс: <b>{fmt(info['balance'])}</b>\n🎲 Поставлено: <b>{fmt(info['spent'])}</b>\n"
+            f"📅 С нами с: {reg}\n🎁 Бонус: {bonus}")
+
+
+USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
+             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/id — твой ID")
+ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
+              "/setbal ID сумма — установить баланс\n/user ID — профиль игрока\n/ban ID [минут] — бан (0 — навсегда)\n"
+              "/unban ID — разбан\n/reset ID — сбросить игрока\n/msg ID текст — написать игроку\n"
+              "/giveall сумма да — выдать всем\n/stats — статистика\n/broadcast текст — рассылка\n"
+              "/promos — промокоды\n/newpromo КОД награда лимит — создать\n/delpromo КОД — удалить\n"
+              "/admin — админ-панель\n\n<i>ID — число или @username</i>")
+
+
+@router.message(Command("help"))
+async def cmd_help(message: types.Message):
+    uid = message.from_user.id
+    await message.answer(USER_HELP + (ADMIN_HELP if is_admin(uid) else ""))
+
+
+@router.message(Command("balance"))
+async def cmd_balance(message: types.Message):
+    await message.answer(await balance_text(message.from_user.id))
+
+
+@router.message(Command("daily"))
+async def cmd_daily(message: types.Message):
+    await message.answer(await daily_text(message.from_user.id))
+
+
+@router.message(Command("top"))
+async def cmd_top(message: types.Message):
+    await message.answer(await top_text(message.from_user.id))
+
+
+@router.message(Command("profile"))
+async def cmd_profile(message: types.Message):
+    await message.answer(await profile_text(message.from_user.id))
+
+
+@router.message(Command("promo"))
+async def cmd_promo(message: types.Message, command: CommandObject):
+    a = (command.args or "").split()
+    if not a:
+        await message.answer("Напиши: <code>/promo КОД</code>")
+        return
+    status, reward, bal = await redeem_promo_safe(message.from_user.id, a[0].strip().upper()[:64])
+    await message.answer({
+        "ok": f"🎉 Промокод активирован: <b>+{fmt(reward)}</b> 🪙\nБаланс: <b>{fmt(bal)}</b>",
+        "none": "❌ Такого промокода нет",
+        "exhausted": "😔 Промокод исчерпан",
+        "used": "⚠️ Ты уже использовал этот промокод",
+    }.get(status, "❌ Ошибка"))
+
+
+@router.callback_query(F.data.startswith("m:"))
+async def menu_callbacks(cb: types.CallbackQuery):
+    uid, what = cb.from_user.id, cb.data[2:]
+    text = {"daily": daily_text, "top": top_text, "profile": profile_text}.get(what)
+    await cb.answer()
+    if text and cb.message:
+        await cb.message.answer(await text(uid))
+
+
+# ---------- админ-команды ----------
+ERRTXT = {"not_found": "Игрок не найден в базе", "bad_amount": "Неверная сумма", "bad_request": "Неверные данные",
+          "is_admin": "Нельзя банить админа", "exists": "Такой промокод уже есть",
+          "bad_name": "Название: без пробелов, до 32 символов"}
+
+
+async def only_admin(message: types.Message) -> bool:
+    if is_admin(message.from_user.id):
+        return True
+    await message.answer("🚫 Нет доступа.")
+    return False
+
+
+async def admin_run(message: types.Message, fn, body: dict, ok):
+    try:
+        d = await fn(message.from_user.id, body)
+    except ApiError as e:
+        await message.answer("❌ " + ERRTXT.get(e.code, e.code))
+        return
+    except Exception:
+        log.exception("admin cmd")
+        await message.answer("❌ Ошибка сервера")
+        return
+    await message.answer(ok(d))
+
+
+def user_card(p: dict) -> str:
+    tags = []
+    if p["admin"]:
+        tags.append("👑 админ")
+    if p["banned"]:
+        tags.append("🚫 бан" + (f" до {esc(p['until'])}" if p["until"] else ""))
+    name = f"@{esc(p['username'])}" if p["username"] else "без username"
+    return (f"👤 {name} {' '.join(tags)}\n🆔 <code>{p['display_id']}</code>\n"
+            f"🪙 Баланс: <b>{fmt(p['balance'])}</b>\n🎲 Поставлено: <b>{fmt(p['spent'])}</b>\n"
+            f"📅 {esc(p['registered'] or '—')}")
+
+
+@router.message(Command("give", "take"))
+async def cmd_give(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if len(a) != 2:
+        await message.answer(f"Напиши: <code>/{command.command} ID сумма</code>")
+        return
+    act = command.command
+    await admin_run(message, adm_adjust, {"target": a[0], "amount": a[1], "action": act},
+                    lambda d: f"{'🪄 Выдано' if act == 'give' else '🪓 Отобрано'}: <b>{fmt(abs(d['delta']))}</b> 🪙\n"
+                              f"Баланс игрока: <b>{fmt(d['balance'])}</b>")
+
+
+@router.message(Command("setbal"))
+async def cmd_setbal(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if len(a) != 2:
+        await message.answer("Напиши: <code>/setbal ID сумма</code>")
+        return
+    await admin_run(message, adm_setbal, {"target": a[0], "amount": a[1]},
+                    lambda d: f"🎯 Баланс установлен: <b>{fmt(d['balance'])}</b> 🪙 (было {fmt(d['old'])})")
+
+
+@router.message(Command("user"))
+async def cmd_user(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if not a:
+        await message.answer("Напиши: <code>/user ID</code>")
+        return
+    await admin_run(message, adm_find, {"target": a[0]}, user_card)
+
+
+@router.message(Command("ban"))
+async def cmd_ban(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if not a:
+        await message.answer("Напиши: <code>/ban ID [минут]</code> (0 или без числа — навсегда)")
+        return
+    mins = a[1] if len(a) > 1 else "0"
+    await admin_run(message, adm_ban, {"target": a[0], "minutes": mins},
+                    lambda d: "🔨 Игрок забанен " + ("навсегда" if mins == "0" else f"на {esc(mins)} мин."))
+
+
+@router.message(Command("unban"))
+async def cmd_unban(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if not a:
+        await message.answer("Напиши: <code>/unban ID</code>")
+        return
+    await admin_run(message, adm_unban, {"target": a[0]}, lambda d: "🕊️ Игрок разбанен")
+
+
+@router.message(Command("reset"))
+async def cmd_reset(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if not a:
+        await message.answer("Напиши: <code>/reset ID</code> (баланс станет стартовым, серия и ставки обнулятся)")
+        return
+    await admin_run(message, adm_reset, {"target": a[0]}, lambda d: f"♻️ Игрок сброшен, баланс: <b>{fmt(d['balance'])}</b> 🪙")
+
+
+@router.message(Command("msg"))
+async def cmd_msg(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    parts = (command.args or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Напиши: <code>/msg ID текст</code>")
+        return
+    await admin_run(message, adm_pm, {"target": parts[0], "text": parts[1]},
+                    lambda d: "✉️ Отправлено" if d["status"] == "ok" else "⚠️ Не доставлено (игрок не из Telegram или заблокировал бота)")
+
+
+@router.message(Command("giveall"))
+async def cmd_giveall(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if len(a) != 2 or a[1].lower() not in ("да", "yes"):
+        await message.answer("Это выдаст кроны ВСЕМ игрокам. Подтверди: <code>/giveall сумма да</code>")
+        return
+    await admin_run(message, adm_giveall, {"amount": a[0]}, lambda d: f"🎁 Выдано всем. Игроков: <b>{d['players']}</b>")
+
+
+@router.message(Command("stats"))
+async def cmd_stats(message: types.Message):
+    if not await only_admin(message):
+        return
+    await admin_run(message, adm_stats, {},
+                    lambda d: (f"📊 <b>Статистика</b>\n\n👥 Всего: <b>{d['total']}</b>\n✈️ Telegram: <b>{d['tg']}</b>\n"
+                               f"🌐 Сайт: <b>{d['web']}</b>\n🟢 Онлайн: <b>{d['online']}</b>\n"
+                               f"🚫 Баны: <b>{d['banned']}</b>\n🪙 В обороте: <b>{fmt(d['money'])}</b>"))
+
+
+@router.message(Command("broadcast"))
+async def cmd_broadcast(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    if not command.args:
+        await message.answer("Напиши: <code>/broadcast текст</code>")
+        return
+    await admin_run(message, adm_broadcast, {"text": command.args}, lambda d: f"🚀 Рассылка запущена на <b>{d['count']}</b> игроков")
+
+
+@router.message(Command("promos"))
+async def cmd_promos(message: types.Message):
+    if not await only_admin(message):
+        return
+    await admin_run(message, adm_promo_list, {},
+                    lambda d: "🎟 <b>Промокоды</b>\n\n" + ("\n".join(
+                        f"<code>{esc(p['code'])}</code> — +{fmt(p['reward'])} 🪙 · {p['used']}/{p['limit']}"
+                        for p in d["promos"]) or "Пока нет"))
+
+
+@router.message(Command("newpromo"))
+async def cmd_newpromo(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if len(a) != 3:
+        await message.answer("Напиши: <code>/newpromo КОД награда лимит</code>")
+        return
+    await admin_run(message, adm_promo_create, {"name": a[0], "reward": a[1], "limit": a[2]},
+                    lambda d: f"✅ Промокод <code>{esc(a[0].upper())}</code> создан")
+
+
+@router.message(Command("delpromo"))
+async def cmd_delpromo(message: types.Message, command: CommandObject):
+    if not await only_admin(message):
+        return
+    a = (command.args or "").split()
+    if not a:
+        await message.answer("Напиши: <code>/delpromo КОД</code>")
+        return
+    await admin_run(message, adm_promo_delete, {"code": a[0]}, lambda d: "🗑 Промокод удалён")
+
+
 @router.callback_query()
 async def stale_callback(cb: types.CallbackQuery):
     await cb.answer("Эта кнопка больше недоступна. Нажми /start", show_alert=True)
@@ -808,7 +1186,7 @@ async def stale_callback(cb: types.CallbackQuery):
 
 @router.message(F.chat.type == "private")
 async def any_message(message: types.Message):
-    await message.answer("Открой меню: /start")
+    await message.answer("Не понял 🤔 Открой меню: /start или посмотри команды: /help")
 
 
 dp.include_router(router)
@@ -1162,6 +1540,7 @@ async def adm_adjust(uid: int, body: dict):
         spawn(send_safe(t, f"🎁 Твой баланс пополнен на {fmt(actual)} 🪙."))
     elif actual < 0:
         spawn(send_safe(t, f"🪓 С твоего баланса списано {fmt(-actual)} 🪙."))
+    await log_admin(uid, act, t, f"{actual:+d} -> {new}")
     return {"balance": new, "delta": actual}
 
 
@@ -1172,6 +1551,7 @@ async def adm_giveall(uid: int, body: dict):
     async with db_pool.acquire() as c:
         await c.execute("UPDATE users SET balance=balance+$1", a)
     spawn(mass_send(await get_all_users(), f"🎁 Дар! +{fmt(a)} 🪙"))
+    await log_admin(uid, "giveall", None, f"+{a}")
     return {"players": await get_total_users_count()}
 
 
@@ -1182,6 +1562,7 @@ async def adm_takeall(uid: int, body: dict):
     async with db_pool.acquire() as c:
         await c.execute("UPDATE users SET balance=GREATEST(0, balance-$1)", a)
     spawn(mass_send(await get_all_users(), f"🪓 Администрация списала с баланса до {fmt(a)} 🪙"))
+    await log_admin(uid, "takeall", None, f"-{a}")
     return {"players": await get_total_users_count()}
 
 
@@ -1196,6 +1577,7 @@ async def adm_ban(uid: int, body: dict):
     await set_ban_status(t, True, mins)
     ts = "навсегда" if mins == 0 else f"на {mins} мин."
     spawn(send_safe(t, f"🚫 Ты забанен {ts}! Для разбана напиши @{ADMIN_USERNAME}"))
+    await log_admin(uid, "ban", t, ts)
     return {"ok": True}
 
 
@@ -1203,6 +1585,7 @@ async def adm_unban(uid: int, body: dict):
     t = await need_target(body)
     await set_ban_status(t, False)
     spawn(send_safe(t, "🕊️ Ты разбанен! Добро пожаловать обратно."))
+    await log_admin(uid, "unban", t)
     return {"ok": True}
 
 
@@ -1212,6 +1595,7 @@ async def adm_broadcast(uid: int, body: dict):
         raise ApiError("bad_request")
     users = await get_all_users()
     spawn(run_broadcast(uid, text, users))
+    await log_admin(uid, "broadcast", None, text[:80])
     return {"count": len(users)}
 
 
@@ -1229,6 +1613,7 @@ async def adm_promo_create(uid: int, body: dict):
             name, reward, limit)
     if res.endswith(" 0"):
         raise ApiError("exists")
+    await log_admin(uid, "promo+", None, f"{name} +{reward} x{limit}")
     return {"ok": True}
 
 
@@ -1245,6 +1630,7 @@ async def adm_promo_delete(uid: int, body: dict):
         async with c.transaction():
             await c.execute("DELETE FROM promocodes WHERE code=$1", code)
             await c.execute("DELETE FROM user_promo_uses WHERE code=$1", code)
+    await log_admin(uid, "promo-", None, code)
     return {"ok": True}
 
 
@@ -1252,7 +1638,62 @@ async def adm_wipe(uid: int, body: dict):
     if body.get("confirm") != "WIPE":
         raise ApiError("bad_request")
     await wipe_all()
+    await log_admin(uid, "WIPE")
     return {"ok": True}
+
+
+async def adm_setbal(uid: int, body: dict):
+    t = await need_target(body)
+    v = parse_amount(str(body.get("amount", "")), 0)
+    if v is None:
+        raise ApiError("bad_amount")
+    res = await set_balance(t, v)
+    if res is None:
+        raise ApiError("not_found")
+    old, new = res
+    await log_admin(uid, "setbal", t, f"{old} -> {new}")
+    spawn(send_safe(t, f"🎯 Администрация установила твой баланс: {fmt(new)} 🪙"))
+    return {"balance": new, "old": old}
+
+
+async def adm_reset(uid: int, body: dict):
+    t = await need_target(body)
+    bal = await reset_user(t)
+    if bal is None:
+        raise ApiError("not_found")
+    status_cache.pop(t, None)
+    await log_admin(uid, "reset", t, f"balance {bal}")
+    return {"balance": bal}
+
+
+async def adm_pm(uid: int, body: dict):
+    t = await need_target(body)
+    text = str(body.get("text", "")).strip()
+    if not text or len(text) > 3500:
+        raise ApiError("bad_request")
+    r = await send_safe(t, "✉️ Сообщение от администрации:\n\n" + text, plain=True)
+    await log_admin(uid, "pm", t, text[:80])
+    return {"status": r}
+
+
+async def adm_users(uid: int, body: dict):
+    q = {"top": "SELECT user_id, username, balance FROM users ORDER BY balance DESC, user_id LIMIT 15",
+         "new": "SELECT user_id, username, balance FROM users ORDER BY registered_at DESC NULLS LAST LIMIT 15"
+         }.get(body.get("kind"))
+    if not q:
+        raise ApiError("bad_request")
+    async with db_pool.acquire() as c:
+        rows = await c.fetch(q)
+    return {"users": [{"id": r["user_id"], "display_id": display_id(r["user_id"]), "username": r["username"],
+                       "balance": r["balance"]} for r in rows]}
+
+
+async def adm_logs(uid: int, body: dict):
+    async with db_pool.acquire() as c:
+        rows = await c.fetch("SELECT ts, admin_id, action, target, detail FROM admin_log ORDER BY id DESC LIMIT 25")
+    return {"logs": [{"ts": r["ts"].strftime("%d.%m %H:%M"), "admin": display_id(r["admin_id"]) if r["admin_id"] else "ключ",
+                      "action": r["action"], "target": display_id(r["target"]) if r["target"] else None,
+                      "detail": r["detail"] or ""} for r in rows]}
 
 
 # ======================= СТРАНИЦЫ / СЕРВЕР =======================
@@ -1293,7 +1734,8 @@ def build_web_app() -> web.Application:
                      ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
                      ("unban", adm_unban), ("broadcast", adm_broadcast),
                      ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
-                     ("promo_delete", adm_promo_delete), ("wipe", adm_wipe)):
+                     ("promo_delete", adm_promo_delete), ("wipe", adm_wipe), ("setbal", adm_setbal),
+                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs)):
         app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
@@ -1327,6 +1769,7 @@ async def main():
     log.info("Бот запущен!")
     log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
     spawn(keepalive())
+    spawn(setup_commands())
     try:
         bot_username = (await bot.get_me()).username
     except Exception as e:
