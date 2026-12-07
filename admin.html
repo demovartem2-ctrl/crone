@@ -60,6 +60,21 @@ input:focus,textarea:focus{border-color:var(--accent)}
 .mdl.on .box{transform:none}
 .mdl p{margin:0 0 6px;line-height:1.45}
 @media (prefers-reduced-motion:reduce){body::before,body::after{animation:none}}
+
+:root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.56,.64,1)}
+@keyframes rise{from{opacity:0;transform:translateY(16px) scale(.985)}to{opacity:1;transform:none}}
+#root>*{animation:rise .55s var(--ease) backwards}
+#root>*:nth-child(2){animation-delay:.05s}#root>*:nth-child(3){animation-delay:.1s}#root>*:nth-child(4){animation-delay:.15s}
+#root>*:nth-child(5){animation-delay:.2s}#root>*:nth-child(6){animation-delay:.25s}#root>*:nth-child(n+7){animation-delay:.3s}
+.btn{transition:transform .25s var(--spring),filter .2s,box-shadow .3s}
+.btn:active{transform:scale(.95)}
+input,textarea{transition:border-color .2s,box-shadow .3s var(--ease)}
+input:focus,textarea:focus{box-shadow:0 0 0 3px rgba(91,140,255,.18)}
+.prof{animation:rise .4s var(--ease)}
+#toast{transition:opacity .3s var(--ease),transform .55s var(--spring)}
+.mdl .box{transition:transform .45s var(--spring)}
+.promo{animation:rise .4s var(--ease) backwards}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
@@ -74,7 +89,8 @@ if (INIT) { try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setB
 const TGUSER = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
 const RAWID = TGUSER ? TGUSER.id : '';          // ID, который прислал Telegram в мини-приложение
 let KEY = '';                                    // ключ админа для входа из браузера
-try { KEY = localStorage.getItem('akey') || ''; } catch (e) {}
+let HASL = false;
+try { KEY = localStorage.getItem('akey') || ''; HASL = !!localStorage.getItem('link'); } catch (e) {}
 const $ = s => document.querySelector(s);
 const val = id => ($('#' + id).value || '').trim();
 const fmt = n => Number(n).toLocaleString('ru-RU').replace(/\u00a0/g, ' ');
@@ -272,7 +288,7 @@ function showKeyForm(msg) {
 
 let timer = 0;
 async function start() {
-  if (!INIT && !KEY) return showKeyForm();
+  if (!INIT && !KEY && !HASL) return showKeyForm();
   try {
     const st = await api('stats');
     MYID = st.me || '';                 // настоящий ID, как его видит сервер (при входе по ключу его нет)
@@ -281,8 +297,9 @@ async function start() {
     if (!timer) timer = setInterval(() => { if (!document.hidden) loadStats().catch(() => {}); }, 30000);
   } catch (e) {
     if (!INIT && (e.code === 'forbidden' || e.code === 'rate')) {
+      const hadKey = !!KEY;
       if (e.code === 'forbidden') { KEY = ''; try { localStorage.removeItem('akey'); } catch (_) {} }
-      return showKeyForm(e.message);
+      return showKeyForm(e.code === 'rate' || hadKey ? e.message : '');
     }
     let extra = '';
     if (e.code === 'forbidden') {
