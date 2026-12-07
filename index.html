@@ -190,6 +190,70 @@ input[type=range]{padding:0;height:30px;background:none;border:0;accent-color:va
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #fx{position:fixed;inset:0;pointer-events:none;z-index:30}
 @media (prefers-reduced-motion:reduce){body::before,body::after,.gcard .e,.gcard::after,.hero,.hero .num i,.btn.primary,.ball,.dot{animation:none!important}}
+
+/* ================= полировка: плавность и анимации ================= */
+:root{--ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.56,.64,1)}
+html{scroll-behavior:smooth}
+body::before{animation-duration:24s}
+body::after{animation-duration:30s}
+@keyframes rise{from{opacity:0;transform:translateY(16px) scale(.985)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:translateY(24px) scale(.88)}to{opacity:1;transform:none}}
+.view{animation:none}
+.view>*{animation:rise .55s var(--ease) backwards}
+.view>*:nth-child(2){animation-delay:.05s}.view>*:nth-child(3){animation-delay:.1s}.view>*:nth-child(4){animation-delay:.15s}
+.view>*:nth-child(5){animation-delay:.2s}.view>*:nth-child(6){animation-delay:.25s}.view>*:nth-child(7){animation-delay:.3s}
+.view>*:nth-child(8){animation-delay:.35s}.view>*:nth-child(n+9){animation-delay:.4s}
+.view.still>*{animation:none}
+.gcard{animation:pop .65s var(--ease) backwards}
+.gcard:nth-child(1){animation-delay:.14s}.gcard:nth-child(2){animation-delay:.2s}.gcard:nth-child(3){animation-delay:.26s}
+.gcard:nth-child(4){animation-delay:.32s}.gcard:nth-child(5){animation-delay:.38s}
+.pd{animation:pop .7s var(--ease) backwards}
+.pd.p2{animation-delay:.12s}.pd.p1{animation-delay:.2s}.pd.p3{animation-delay:.28s}
+.pd .m{display:inline-block;animation:floaty 3.6s ease-in-out infinite}
+.btn,.chip,.back,.gcard,nav button,.cell,.seg button{transition:transform .25s var(--spring),box-shadow .3s var(--ease),background .3s,opacity .2s,filter .2s,color .25s}
+.btn,.chip,.back{position:relative;overflow:hidden}
+.btn:active:not(:disabled),.chip:active,.back:active{transform:scale(.95)}
+.gcard:active{transform:scale(.95)}
+.rip{position:absolute;border-radius:50%;background:rgba(255,255,255,.3);transform:scale(0);animation:rip .7s var(--ease) forwards;pointer-events:none;z-index:6}
+@keyframes rip{to{transform:scale(1);opacity:0}}
+input{transition:border-color .2s,box-shadow .3s var(--ease)}
+.btn.gold:not(:disabled){animation:goldpulse 2.6s ease-in-out infinite}
+@keyframes goldpulse{50%{box-shadow:0 8px 32px rgba(255,170,60,.6)}}
+
+/* нижнее меню: плавающий индикатор */
+nav::before{content:"";position:absolute;left:6px;top:6px;bottom:6px;width:calc((100% - 20px)/3);border-radius:16px;background:linear-gradient(135deg,rgba(91,140,255,.42),rgba(139,92,255,.42));box-shadow:0 0 22px rgba(110,100,255,.32);transform:translateX(calc(var(--i,0)*(100% + 4px)));transition:transform .55s var(--spring)}
+nav button{position:relative;z-index:1}
+nav button.on{background:none;box-shadow:none;transform:translateY(-2px) scale(1.06)}
+
+#toast{transition:opacity .3s var(--ease),transform .55s var(--spring)}
+.dfx{position:fixed;z-index:35;pointer-events:none;font-weight:800;font-size:19px;font-variant-numeric:tabular-nums;text-shadow:0 2px 12px rgba(0,0,0,.55);animation:dfx 1.35s var(--ease) forwards}
+.dfx.up{color:var(--ok)}.dfx.down{color:var(--bad)}
+@keyframes dfx{0%{opacity:0;transform:translate(-50%,6px) scale(.8)}20%{opacity:1;transform:translate(-50%,-6px) scale(1.15)}100%{opacity:0;transform:translate(-50%,-50px) scale(1)}}
+
+/* результаты и арены */
+.res.win,.res.lose{animation:respop .55s var(--spring)}
+@keyframes respop{from{opacity:0;transform:translateY(12px) scale(.9)}to{opacity:1;transform:none}}
+.res.win b{color:var(--ok)}.res.lose b{color:var(--bad)}
+.arena .e{filter:drop-shadow(0 6px 8px rgba(0,0,0,.45))}
+.arena.win{animation:winpulse 1.3s var(--ease)}
+@keyframes winpulse{0%{box-shadow:0 0 0 rgba(46,204,113,0)}30%{box-shadow:0 0 50px rgba(46,204,113,.75)}100%{box-shadow:0 0 30px rgba(46,204,113,.45)}}
+.arena.lose{animation:losehit .55s var(--ease)}
+@keyframes losehit{0%,100%{transform:none}20%{transform:translateX(-6px)}40%{transform:translateX(5px)}60%{transform:translateX(-3px)}80%{transform:translateX(2px)}}
+.uwheel.win{animation:wheelwin .9s var(--spring)}
+@keyframes wheelwin{0%{transform:scale(1)}40%{transform:scale(1.06)}100%{transform:scale(1)}}
+.uwheel.lose{animation:losehit .55s var(--ease)}
+.uwheel .rwin{transition:stroke-dasharray .35s var(--ease)}
+.meter i{transition:width .6s var(--ease)}
+
+/* мины */
+.cell.new{animation:cpop .5s var(--spring)}
+@keyframes cpop{0%{transform:scale(.5) rotate(-14deg)}60%{transform:scale(1.16) rotate(3deg)}100%{transform:none}}
+.cell.open{box-shadow:0 0 16px rgba(46,204,113,.3) inset}
+.cell.rv{animation:rv .5s var(--ease) both}
+@keyframes rv{from{opacity:0;transform:scale(.55) rotateY(80deg)}to{opacity:1;transform:none}}
+.cell.hit.rv{animation:rv .5s var(--ease) both,shake .5s .5s}
+.cell.hit{box-shadow:0 0 26px rgba(255,84,104,.75)}
+@media (prefers-reduced-motion:reduce){*{transition-duration:.01ms!important}.view>*,.gcard,.pd,.pd .m,.cell,.res,.dfx,.arena,.uwheel,nav button,.btn.gold{animation:none!important}}
 </style>
 </head>
 <body>
@@ -303,12 +367,25 @@ function tween(a, b, fn, ms = 450) {
   })(t0);
 }
 
+function floatDelta(d) {
+  const b = $('#bal');
+  if (!b || !d) return;
+  const r = b.getBoundingClientRect(), el = document.createElement('div');
+  el.className = 'dfx ' + (d > 0 ? 'up' : 'down');
+  el.textContent = (d > 0 ? '+' : '−') + fmt(Math.abs(d));
+  el.style.left = (r.left + r.width / 2) + 'px';
+  el.style.top = (r.bottom + 4) + 'px';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 1450);
+}
+
 function setBalance(n) {
   const from = S.me.user.balance;
   S.me.user.balance = n;
   if (n !== from) {
     const b = $('#bal');
     b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump');
+    floatDelta(n - from);
   }
   tween(from, n, v => {
     $('#bal').textContent = fmt(v);
@@ -317,24 +394,36 @@ function setBalance(n) {
   });
 }
 
+let confId = 0;
 function confetti() {
-  const c = $('#fx'), ctx = c.getContext('2d');
-  c.width = innerWidth; c.height = innerHeight;
-  const cols = ['#ffc24b', '#5b8cff', '#8b5cff', '#2ecc71', '#ff5468'];
-  const ps = Array.from({length: 60}, () => ({
-    x: innerWidth / 2, y: innerHeight * 0.45, vx: (Math.random() - .5) * 13, vy: -Math.random() * 13 - 3,
-    s: 5 + Math.random() * 5, c: cols[rnd(cols.length)], r: Math.random() * 6, vr: (Math.random() - .5) * .4
-  }));
-  let f = 0;
-  (function loop() {
-    ctx.clearRect(0, 0, c.width, c.height);
+  cancelAnimationFrame(confId);
+  const c = $('#fx'), ctx = c.getContext('2d'), dpr = Math.min(2, window.devicePixelRatio || 1);
+  c.width = innerWidth * dpr; c.height = innerHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cols = ['#ffc24b', '#5b8cff', '#8b5cff', '#2ecc71', '#ff5468', '#ffffff'];
+  const ps = Array.from({length: 90}, () => {
+    const a = -Math.PI / 2 + (Math.random() - .5) * 1.7, sp = 7 + Math.random() * 9;
+    return {x: innerWidth / 2, y: innerHeight * .5, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      s: 5 + Math.random() * 6, c: cols[rnd(cols.length)], r: Math.random() * 6, vr: (Math.random() - .5) * .35,
+      w: Math.random() * 6, shape: rnd(3)};
+  });
+  const t0 = performance.now();
+  (function loop(t) {
+    const k = (t - t0) / 1700;
+    ctx.clearRect(0, 0, innerWidth, innerHeight);
     ps.forEach(p => {
-      p.vy += .35; p.x += p.vx; p.y += p.vy; p.r += p.vr;
-      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r);
-      ctx.fillStyle = p.c; ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s * .6); ctx.restore();
+      p.vy += .28; p.vx *= .992; p.vy *= .992; p.x += p.vx; p.y += p.vy; p.r += p.vr; p.w += .15;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, 1 - Math.max(0, k - .55) / .45);
+      ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c;
+      const sy = Math.abs(Math.cos(p.w));
+      if (p.shape === 0) ctx.fillRect(-p.s / 2, -p.s * .3 * sy - .5, p.s, p.s * .6 * sy + 1);
+      else if (p.shape === 1) { ctx.beginPath(); ctx.arc(0, 0, p.s / 2.2, 0, 7); ctx.fill(); }
+      else { ctx.beginPath(); ctx.moveTo(0, -p.s / 2); ctx.lineTo(p.s / 2, p.s / 2); ctx.lineTo(-p.s / 2, p.s / 2); ctx.closePath(); ctx.fill(); }
+      ctx.restore();
     });
-    if (++f < 80) requestAnimationFrame(loop); else ctx.clearRect(0, 0, c.width, c.height);
-  })();
+    if (k < 1) confId = requestAnimationFrame(loop); else ctx.clearRect(0, 0, innerWidth, innerHeight);
+  })(t0);
 }
 
 /* ---------- шапка / онлайн ---------- */
@@ -375,6 +464,7 @@ function setView(html, still) {
 
 function renderTab() {
   document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
+  $('nav').style.setProperty('--i', ['games', 'top', 'profile'].indexOf(S.tab));
   if (S.tab === 'games') renderGames();
   else if (S.tab === 'top') renderTop();
   else renderProfile();
@@ -684,10 +774,11 @@ async function playUpgrade() {
   const wheel = $('#uw'), res = $('#res');
   res.className = 'res';
   wheel.classList.remove('win', 'lose');
-  let spinning = true, last = performance.now();
+  let spinning = true, last = performance.now(), v = 0;
   (function loop(t) {
     if (!spinning) return;
-    setAngle(upAngle + (t - last) * 0.7);
+    v = Math.min(.7, v + (t - last) * .0016);          // плавный разгон
+    setAngle(upAngle + (t - last) * v);
     last = t;
     upRaf = requestAnimationFrame(loop);
   })(last);
@@ -699,12 +790,12 @@ async function playUpgrade() {
   const target = d.roll / 10000 * 360;
   let delta = target - (upAngle % 360);
   if (delta < 0) delta += 360;
-  const total = delta + 360 * 3, from = upAngle, dur = 2600;
+  const total = delta + 360 * 2, from = upAngle, dur = 3200;
   await new Promise(done => {
     const t0 = performance.now();
     (function step(t) {
       const p = Math.min(1, (t - t0) / dur);
-      setAngle(from + total * (1 - Math.pow(1 - p, 4)));
+      setAngle(from + total * (1 - Math.pow(1 - p, 3)));
       if (p < 1) requestAnimationFrame(step); else done();
     })(t0);
   });
@@ -755,7 +846,9 @@ function boardHtml(opened, fin) {
       if (fin.mines.includes(i)) { cls += ' mine' + (i === fin.hit ? ' hit' : ''); txt = i === fin.hit ? '💥' : '💣'; }
       else if (opened.includes(i)) { cls += ' open'; txt = '💎'; }
     } else if (opened.includes(i)) { cls += ' open'; txt = '💎'; dis = 'disabled'; }
-    h += `<button class="${cls}" data-cell="${i}" ${dis}>${txt}</button>`;
+    const st = fin ? ` style="animation-delay:${i * 22}ms"` : '';
+    if (fin) cls += ' rv';
+    h += `<button class="${cls}" data-cell="${i}" ${dis}${st}>${txt}</button>`;
   }
   return `<div class="board">${h}</div>`;
 }
@@ -901,6 +994,17 @@ async function usePromo() {
 }
 
 /* ---------- события ---------- */
+document.addEventListener('pointerdown', e => {
+  const t = e.target.closest('.btn,.chip,.back,.gcard,.seg button');
+  if (!t || t.disabled) return;
+  const r = t.getBoundingClientRect(), s = Math.max(r.width, r.height) * 2;
+  const el = document.createElement('span');
+  el.className = 'rip';
+  el.style.cssText = `width:${s}px;height:${s}px;left:${e.clientX - r.left - s / 2}px;top:${e.clientY - r.top - s / 2}px`;
+  t.appendChild(el);
+  setTimeout(() => el.remove(), 700);
+}, {passive: true});
+
 document.addEventListener('input', e => {
   const id = e.target.id;
   if (id === 'bet') updatePot();
