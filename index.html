@@ -867,6 +867,7 @@ function renderProfile() {
       <div><small>${INIT ? 'Твой ID' : 'Твой ID · аккаунт этого браузера'}</small><b>${esc(u.display_id)}</b></div>
       <button class="btn" data-act="copyid">Копировать</button>
     </div>
+    ${S.me.pair ? '<button class="btn" data-act="pair" style="margin-bottom:12px">🔧 ID не тот? Исправить</button>' : ''}
     <div class="stats">
       <div class="stat"><span>Баланс</span><b>${fmt(u.balance)} 🪙</b></div>
       <div class="stat"><span>Поставлено всего</span><b>${fmt(u.spent)} 🪙</b></div>
@@ -937,6 +938,9 @@ document.addEventListener('click', e => {
     case 'mretry': S.minesEnd = null; renderMines(); break;
     case 'promo': guard(usePromo); break;
     case 'daily': guard(claimDaily); break;
+    case 'pair':
+      try { tg.openTelegramLink(S.me.pair); } catch (_) { window.open(S.me.pair, '_blank'); }
+      break;
     case 'copyid': hapTap(); copyText(String(S.me.user.display_id)); break;
     case 'admin': location.href = '/admin' + location.hash; break;
     case 'support':
