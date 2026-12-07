@@ -178,6 +178,7 @@ LINK_DAYS = 30
 LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
 alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
 alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
+bot_username: Optional[str] = None   # username бота (для ссылки «исправить ID»)
 bot_seen_ts: dict = {}       # uid -> (время, username) последней записи в bot_seen
 menu_set_ts: dict = {}       # uid -> когда последний раз ставили личную кнопку меню
 
@@ -192,6 +193,24 @@ def verify_link(v: str) -> Optional[int]:
     try:
         uid_s, exp_s, sig = (v or "").split(".")
         good = hmac.new(LINK_KEY, f"{uid_s}.{exp_s}".encode(), hashlib.sha256).hexdigest()[:32]
+        if hmac.compare_digest(sig, good) and int(exp_s) > time.time():
+            return int(uid_s)
+    except Exception:
+        pass
+    return None
+
+
+def make_pair(uid: int) -> str:
+    """Короткий подписанный код (10 минут): ID из мини-аппа. Бот по нему узнаёт настоящий ID человека."""
+    exp = int(time.time()) + 600
+    sig = hmac.new(LINK_KEY, f"pair:{uid}:{exp}".encode(), hashlib.sha256).hexdigest()[:24]
+    return f"{uid}_{exp}_{sig}"
+
+
+def verify_pair(code: str) -> Optional[int]:
+    try:
+        uid_s, exp_s, sig = (code or "").split("_")
+        good = hmac.new(LINK_KEY, f"pair:{uid_s}:{exp_s}".encode(), hashlib.sha256).hexdigest()[:24]
         if hmac.compare_digest(sig, good) and int(exp_s) > time.time():
             return int(uid_s)
     except Exception:
@@ -738,6 +757,15 @@ async def menu_text(uid: int) -> str:
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].startswith("p"):          # /start p<код> из кнопки «ID не тот?»
+        raw = verify_pair(parts[1][1:])
+        if raw:
+            if raw != uid:
+                await set_alias(raw, uid)
+            await message.answer(f"✅ Готово! В мини-приложении теперь показывается твой настоящий ID: "
+                                 f"<code>{uid}</code>.\nЗакрой игру и открой снова.")
+            return
     info = await get_user_info(uid)
     head = f"👋 Привет, {esc(message.from_user.first_name)}!\n\n"
     if info and info["age"] is not None and info["age"] < 120:
@@ -831,6 +859,7 @@ async def authenticate(request: web.Request):
             guess = await find_alias(uid, uname)       # запасной способ: по username
             if guess:
                 await set_alias(uid, guess)
+        request["raw_id"] = uid
         return alias_cache.get(uid, uid), uname, True
     tok = request.headers.get("X-Token", "")
     if tok:
@@ -868,6 +897,7 @@ def api_route(fn, admin: bool = False):
             if from_tg:
                 await claim_admin_by_username(uid, uname)
             body = await read_json(request)
+            body["_raw"] = request.get("raw_id")
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
@@ -941,7 +971,12 @@ def read_bet(body: dict) -> int:
 
 async def api_me(uid: int, body: dict):
     info, g, total = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count())
+    raw = body.get("_raw")
+    pair = None
+    if raw and bot_username and raw not in alias_cache:
+        pair = f"https://t.me/{bot_username}?start=p{make_pair(raw)}"
     return {
+        "pair": pair,
         "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "guest",
                  "username": info["username"],
                  "balance": info["balance"], "spent": info["spent"],
@@ -1271,12 +1306,17 @@ async def keepalive():
 
 
 async def main():
+    global bot_username
     await start_web_server()
     log.info("Подключение к БД...")
     await init_db()
     log.info("Бот запущен!")
     log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
     spawn(keepalive())
+    try:
+        bot_username = (await bot.get_me()).username
+    except Exception as e:
+        log.warning(f"get_me: {e}")
     if WEBAPP_URL:
         try:
             await bot.set_chat_menu_button(
