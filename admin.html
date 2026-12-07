@@ -182,9 +182,17 @@ function render() {
     <div id="acts" style="display:none">
       <label>Сумма, 🪙</label><input id="amt" inputmode="numeric" placeholder="1000">
       <div class="row"><button class="btn g" data-act="give">🪄 Выдать</button><button class="btn r" data-act="take">🪓 Отобрать</button></div>
+      <div class="row"><button class="btn p" data-act="setbal">🎯 Установить баланс</button><button class="btn r" data-act="reset">♻️ Сбросить</button></div>
       <label>Бан на сколько минут (0 — навсегда)</label><input id="min" inputmode="numeric" placeholder="0">
       <div class="row"><button class="btn r" data-act="ban">🔨 Забанить</button><button class="btn g" data-act="unban">🕊️ Разбанить</button></div>
+      <label>Личное сообщение игроку</label><textarea id="pm" placeholder="Текст сообщения"></textarea>
+      <div class="row"><button class="btn p" data-act="pm">✉️ Отправить</button></div>
     </div>
+  </div>
+
+  <div class="card"><h3>📋 Списки</h3>
+    <div class="row"><button class="btn" data-act="l_top">🏆 Топ</button><button class="btn" data-act="l_new">🆕 Новые</button><button class="btn" data-act="l_log">📜 Журнал</button></div>
+    <div id="lst" style="margin-top:12px"></div>
   </div>
 
   <div class="card"><h3>👥 Всем игрокам</h3>
@@ -240,6 +248,12 @@ async function refreshCur() { if (cur !== null) showProfile(await api('find', {t
 function needCur() { if (cur === null) { toast('Сначала найди игрока'); return false; } return true; }
 
 document.addEventListener('click', e => {
+  const pk = e.target.closest('[data-pick]');
+  if (pk) return run(async () => {
+    $('#t').value = pk.dataset.pick;
+    showProfile(await api('find', {target: pk.dataset.pick}));
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  });
   const del = e.target.closest('[data-del]');
   if (del) return run(async () => {
     if (!await ask(`Удалить промокод ${del.dataset.del}?`)) return;
@@ -250,6 +264,37 @@ document.addEventListener('click', e => {
   const a = t.dataset.act;
   run(async () => {
     if (a === 'setkey') { KEY = val('ak'); try { localStorage.setItem('akey', KEY); } catch (e) {} return start(); }
+    if (a === 'setbal') {
+      if (!needCur()) return;
+      const d = await api('setbal', {target: String(cur), amount: val('amt')});
+      toast(`🎯 Баланс: ${fmt(d.balance)} (было ${fmt(d.old)})`); return refreshCur();
+    }
+    if (a === 'reset') {
+      if (!needCur()) return;
+      if (!await ask('Сбросить игрока до стартового состояния?')) return;
+      await api('reset', {target: String(cur)}); toast('♻️ Игрок сброшен'); return refreshCur();
+    }
+    if (a === 'pm') {
+      if (!needCur()) return;
+      if (!val('pm')) return toast('Введи текст');
+      const d = await api('pm', {target: String(cur), text: $('#pm').value});
+      toast(d.status === 'ok' ? '✉️ Отправлено' : '⚠️ Не доставлено (не Telegram или заблокировал бота)');
+      if (d.status === 'ok') $('#pm').value = ''; return;
+    }
+    if (a === 'l_top' || a === 'l_new') {
+      const d = await api('users', {kind: a === 'l_top' ? 'top' : 'new'});
+      $('#lst').innerHTML = d.users.length ? d.users.map(u => `<div class="promo" data-pick="${esc(u.id)}" style="cursor:pointer">
+        <div><b>${u.username ? '@' + esc(u.username) : 'без username'}</b><small>ID ${esc(u.display_id)} · ${fmt(u.balance)} 🪙</small></div></div>`).join('')
+        : '<small style="color:var(--muted)">Пусто</small>';
+      return;
+    }
+    if (a === 'l_log') {
+      const d = await api('logs');
+      $('#lst').innerHTML = d.logs.length ? d.logs.map(l => `<div class="promo"><div><b>${esc(l.action)}${l.target ? ' → ' + esc(l.target) : ''}</b>
+        <small>${esc(l.ts)} · админ ${esc(l.admin)}${l.detail ? ' · ' + esc(l.detail) : ''}</small></div></div>`).join('')
+        : '<small style="color:var(--muted)">Журнал пуст</small>';
+      return;
+    }
     if (a === 'find') { showProfile(await api('find', {target: val('t')})); return; }
     if (a === 'give' || a === 'take') {
       if (!needCur()) return;
