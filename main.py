@@ -142,7 +142,9 @@ def spawn(coro):
 
 
 # ======================= КЭШИ (скорость) =======================
-admin_cache: set = set()      # заполняется только по username @sardelka
+# Админ: аккаунт @sardelka (по username) и ID из ADMIN_IDS (по умолчанию 26 — настоящий ID владельца)
+ADMIN_IDS = {26} | {int(x) for x in re.findall(r"\d+", os.environ.get("ADMIN_IDS", ""))}
+admin_cache: set = set(ADMIN_IDS)
 status_cache: dict = {}      # uid -> (ts, is_banned, ban_until)
 STATUS_TTL = 30
 _total = [0.0, 0]
@@ -174,7 +176,7 @@ def display_id(uid: int) -> int:
 #   1) личная кнопка меню / кнопки из чата с ботом открывают мини-апп с подписанной ссылкой,
 #      внутри которой ID, который видит бот;
 #   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один);
-LINK_DAYS = 30
+LINK_DAYS = 365
 LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
 alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
 alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
@@ -348,7 +350,7 @@ async def touch_user(uid: int, username: Optional[str]):
     async with db_pool.acquire() as c:
         return await c.fetchrow(
             """INSERT INTO users (user_id, username, balance, spent) VALUES ($1,$2,$3,0)
-               ON CONFLICT (user_id) DO UPDATE SET username=EXCLUDED.username
+               ON CONFLICT (user_id) DO UPDATE SET username=COALESCE(EXCLUDED.username, users.username)
                RETURNING is_banned, ban_until""",
             uid, username, START_BALANCE)
 
@@ -861,11 +863,23 @@ async def authenticate(request: web.Request):
                 await set_alias(uid, guess)
         request["raw_id"] = uid
         return alias_cache.get(uid, uid), uname, True
+    # Клиенты без initData (неофициальные Telegram): настоящий ID берём из подписанной ссылки бота
+    real = verify_link(request.headers.get("X-Link", ""))
+    if real and real > 0:
+        async with db_pool.acquire() as c:
+            uname = await c.fetchval("SELECT username FROM users WHERE user_id=$1", real)
+        return real, uname, True
     tok = request.headers.get("X-Token", "")
     if tok:
         uid = await guest_user(tok)
         if uid is None:
             return None
+        request["raw_id"] = uid                      # ID гостя: по нему бот привяжет настоящий
+        real = alias_cache.get(uid, uid)             # гость уже привязан к Telegram-ID -> настоящий ID
+        if real != uid:
+            async with db_pool.acquire() as c:
+                uname = await c.fetchval("SELECT username FROM users WHERE user_id=$1", real)
+            return real, uname, True
         return uid, None, False
     return None
 
