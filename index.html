@@ -231,14 +231,14 @@ const ERR = {
 };
 
 // Без Telegram аккаунт создаётся сам (гость): токен хранится в браузере, регистрация не нужна
-let TOKEN = '';
-try { TOKEN = localStorage.getItem('guest') || ''; } catch (e) {}
+let TOKEN = '', HASL = false;     // HASL: открыто по подписанной ссылке из чата с ботом (настоящий ID)
+try { TOKEN = localStorage.getItem('guest') || ''; HASL = !!localStorage.getItem('link'); } catch (e) {}
 function setToken(t) {
   TOKEN = t || '';
   try { if (t) localStorage.setItem('guest', t); else localStorage.removeItem('guest'); } catch (e) {}
 }
 async function ensureGuest() {
-  if (INIT || TOKEN) return;
+  if (INIT || TOKEN || HASL) return;
   let r, d = {};
   try { r = await fetch('/api/auth/guest', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}); }
   catch (e) { throw new Error('Нет связи с сервером'); }
@@ -410,6 +410,12 @@ function dailyHtml() {
     <button class="btn gold" data-act="daily">Забрать</button></div>`;
 }
 
+function guestHtml() {
+  if (!S.me.pair || S.me.user.kind !== 'guest') return '';
+  return `<div class="card daily"><div><b>🔗 Ты играешь как гость</b><small>Привяжи Telegram, чтобы был настоящий ID (как у бота)</small></div>
+    <button class="btn gold" data-act="pair">Привязать</button></div>`;
+}
+
 function renderGames() {
   if (S.game === 'mines') return renderMines();
   if (S.game === 'upgrader') return renderUpgrader();
@@ -433,6 +439,7 @@ function renderGames() {
         <span class="pill">🆔 ${esc(S.me.user.display_id)}</span>
       </div>
     </div>
+    ${guestHtml()}
     ${dailyHtml()}
     <div class="sec">Мини-игры</div>
     <div class="grid">${cards.map(c => `
@@ -864,10 +871,10 @@ function renderProfile() {
       <small>${u.username ? '@' + esc(u.username) : 'без username'}</small>
     </div>
     <div class="idcard">
-      <div><small>${INIT ? 'Твой ID' : 'Твой ID · аккаунт этого браузера'}</small><b>${esc(u.display_id)}</b></div>
+      <div><small>${u.kind === 'guest' ? 'Твой ID · аккаунт этого браузера' : 'Твой ID'}</small><b>${esc(u.display_id)}</b></div>
       <button class="btn" data-act="copyid">Копировать</button>
     </div>
-    ${S.me.pair ? '<button class="btn" data-act="pair" style="margin-bottom:12px">🔧 ID не тот? Исправить</button>' : ''}
+    ${S.me.pair ? `<button class="btn" data-act="pair" style="margin-bottom:12px">${u.kind === 'guest' ? '🔗 Привязать к моему Telegram' : '🔧 ID не тот? Исправить'}</button>` : ''}
     <div class="stats">
       <div class="stat"><span>Баланс</span><b>${fmt(u.balance)} 🪙</b></div>
       <div class="stat"><span>Поставлено всего</span><b>${fmt(u.spent)} 🪙</b></div>
@@ -980,7 +987,7 @@ async function boot() {
     await ensureGuest();
     try { await boot(); }
     catch (e) {
-      if (e.code === 'auth' && !INIT) { setToken(''); await ensureGuest(); await boot(); }   // токен потерян: новый аккаунт
+      if (e.code === 'auth' && !INIT) { HASL = false; try { localStorage.removeItem('link'); } catch (_) {} setToken(''); await ensureGuest(); await boot(); }   // токен потерян: новый аккаунт
       else throw e;
     }
   } catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`; }
