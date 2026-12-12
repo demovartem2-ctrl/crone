@@ -364,7 +364,7 @@ function showKeyForm(msg) {
 
 let timer = 0;
 async function start() {
-  if (!INIT && !KEY && !HASL) return showKeyForm();
+  if (!INIT && !KEY) return showKeyForm();
   try {
     const st = await api('stats');
     MYID = st.me || '';                 // настоящий ID, как его видит сервер (при входе по ключу его нет)
