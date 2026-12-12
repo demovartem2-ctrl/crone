@@ -238,6 +238,7 @@ input[type=range]{padding:0;height:30px;background:none;border:0;box-shadow:none
 .pbox{display:flex;gap:8px}
 .pbox input{font-size:16px}
 .pbox .btn{width:auto;padding:0 20px;font-size:15px}
+.row2{display:flex;gap:8px}.row2 .btn{padding:14px 10px;font-size:15px}
 .sws{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
 .sw{display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 2px;border-radius:16px;border:1px solid var(--line);background:var(--card)}
 .sw i{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,var(--s1),var(--s2));box-shadow:0 1px 0 rgba(255,255,255,.4) inset,0 8px 16px -6px var(--s2)}
@@ -372,13 +373,13 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
 }
 
-function copyText(t) {
+function copyText(t, what = 'ID') {
   const fb = () => {
     const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
-    try { document.execCommand('copy'); toast('📋 ID скопирован'); } catch (e) { toast('ID: ' + t); }
+    try { document.execCommand('copy'); toast('📋 ' + what + ' скопирован'); } catch (e) { toast(t); }
     a.remove();
   };
-  try { navigator.clipboard.writeText(t).then(() => toast('📋 ID скопирован'), fb); } catch (e) { fb(); }
+  try { navigator.clipboard.writeText(t).then(() => toast('📋 ' + what + ' скопирован'), fb); } catch (e) { fb(); }
 }
 
 const S = {
@@ -666,13 +667,13 @@ function arenaReset(key) {
 
 async function animBasket(win, W) {
   const ball = $('#pb'), hx = W - 70, hy = 62;
-  await fly(ball, [44, 160], [hx - 6, hy - 6], 800, 95, [0, 540]);
+  await fly(ball, [44, 160], [hx - 6, hy - 6], 560, 95, [0, 540]);
   if (win) {
     $('#net').classList.add('swish');
-    await fly(ball, [hx - 6, hy - 6], [hx - 6, 152], 420, 0, [540, 620], [1, .9]);
+    await fly(ball, [hx - 6, hy - 6], [hx - 6, 152], 300, 0, [540, 620], [1, .9]);
   } else {
     $('#rim').classList.add('hit');
-    await fly(ball, [hx - 6, hy - 6], [hx - 80, 150], 650, 50, [540, 300]);
+    await fly(ball, [hx - 6, hy - 6], [hx - 80, 150], 450, 50, [540, 300]);
   }
 }
 
@@ -682,18 +683,18 @@ async function animFootball(win, W) {
   const sx = W / 2 + s * W * .27;
   if (win) {
     await Promise.all([
-      fly(ball, [W / 2, 168], [sx, 60], 560, 30, [0, 720], [1, .75]),
-      fly(kp, [W / 2, 76], [W / 2 - s * W * .2, 94], 520, 0, [0, -s * 65])
+      fly(ball, [W / 2, 168], [sx, 60], 400, 30, [0, 720], [1, .75]),
+      fly(kp, [W / 2, 76], [W / 2 - s * W * .2, 94], 380, 0, [0, -s * 65])
     ]);
     goal.classList.add('flash');
-    await fly(ball, [sx, 60], [sx, 74], 200, 0, [720, 760], [.75, .7]);
+    await fly(ball, [sx, 60], [sx, 74], 140, 0, [720, 760], [.75, .7]);
   } else {
     await Promise.all([
-      fly(ball, [W / 2, 168], [W / 2 + s * W * .2, 74], 560, 20, [0, 720], [1, .85]),
-      fly(kp, [W / 2, 76], [W / 2 + s * W * .22, 70], 520, 0, [0, s * 65])
+      fly(ball, [W / 2, 168], [W / 2 + s * W * .2, 74], 400, 20, [0, 720], [1, .85]),
+      fly(kp, [W / 2, 76], [W / 2 + s * W * .22, 70], 380, 0, [0, s * 65])
     ]);
     goal.classList.add('save');
-    await fly(ball, [W / 2 + s * W * .2, 74], [W / 2 + s * W * .32, 160], 500, 40, [720, 400], [.85, 1]);
+    await fly(ball, [W / 2 + s * W * .2, 74], [W / 2 + s * W * .32, 160], 360, 40, [720, 400], [.85, 1]);
   }
 }
 
@@ -704,7 +705,7 @@ async function animDice(win, W) {
   let last = 0;
   await new Promise(done => {
     (function f(t) {
-      const p = (t - t0) / 1000;
+      const p = (t - t0) / 700;
       if (p >= 1) return done();
       if (t - last > 70) { die.textContent = DICE[rnd(6)]; last = t; }
       place(die, W / 2 + Math.sin(p * 9) * 30 * (1 - p), 100 - Math.abs(Math.sin(p * Math.PI * 3)) * 62 * (1 - p), p * 720, 1);
@@ -712,7 +713,7 @@ async function animDice(win, W) {
     })(t0);
   });
   die.textContent = DICE[final];
-  await fly(die, [W / 2, 100], [W / 2, 100], 260, 18, [0, 0], [1.2, 1]);
+  await fly(die, [W / 2, 100], [W / 2, 100], 180, 18, [0, 0], [1.2, 1]);
   const dn = $('#dnum'); if (dn) dn.textContent = 'Выпало: ' + (final + 1);
 }
 
@@ -737,7 +738,7 @@ async function playInstant() {
   if (!bet) return;
   $('#res').className = 'res';
   const W = arenaReset(key);
-  const [d] = await Promise.all([api('instant', {key, bet}), sleep(200)]);
+  const d = await api('instant', {key, bet});
   if (S.game !== key || !$('#arena')) { setBalance(d.balance); return; }
   if (key === 'basket') await animBasket(d.win, W);
   else if (key === 'football') await animFootball(d.win, W);
@@ -784,17 +785,36 @@ async function playWheel() {
   const res = $('#res'), fw = $('#fw'), g = $('#wrot');
   res.className = 'res';
   fw.classList.remove('win', 'lose');
-  const [d] = await Promise.all([api('wheel', {bet}), sleep(150)]);
+  g.style.transition = 'none';
+  let spinning = true, last = performance.now(), v = 0, raf = 0;
+  (function loop(t) {                       // крутим сразу, пока идёт запрос: задержки не видно
+    if (!spinning) return;
+    v = Math.min(.9, v + (t - last) * .005);
+    wheelRot += (t - last) * v;
+    g.style.transform = `rotate(${wheelRot}deg)`;
+    last = t;
+    raf = requestAnimationFrame(loop);
+  })(last);
+  let d;
+  try { d = await api('wheel', {bet}); }
+  catch (e) { spinning = false; cancelAnimationFrame(raf); throw e; }
+  spinning = false;
+  cancelAnimationFrame(raf);
   const sec = S.cfg.wheel.sectors, step = 360 / sec.length;
   const idxs = sec.map((m, i) => m === d.mult ? i : -1).filter(i => i >= 0);
   const k = idxs[rnd(idxs.length)];
   const target = -(k * step + step / 2 + (Math.random() - .5) * step * .6);
-  const delta = (((target - wheelRot) % 360) + 360) % 360;
-  wheelRot += delta + 360 * 5;
-  g.style.transition = 'transform 4.4s cubic-bezier(.12,.72,.1,1)';
-  g.style.transform = `rotate(${wheelRot}deg)`;
+  const from = wheelRot, total = (((target - from) % 360) + 360) % 360 + 360, dur = 2200;
+  await new Promise(done => {
+    const t0 = performance.now();
+    (function step2(t) {
+      const p = Math.min(1, (t - t0) / dur);
+      wheelRot = from + total * (1 - Math.pow(1 - p, 3));
+      g.style.transform = `rotate(${wheelRot}deg)`;
+      if (p < 1) requestAnimationFrame(step2); else done();
+    })(t0);
+  });
   hapTap();
-  await sleep(4500);
   setBalance(d.balance);
   const w = $('#fw'), r = $('#res');
   if (!w || !r || S.game !== 'wheel') return;
@@ -885,7 +905,7 @@ async function playUpgrade() {
   const target = d.roll / 10000 * 360;
   let delta = target - (upAngle % 360);
   if (delta < 0) delta += 360;
-  const total = delta + 360 * 2, from = upAngle, dur = 3200;
+  const total = delta + 360, from = upAngle, dur = 2200;
   await new Promise(done => {
     const t0 = performance.now();
     (function step(t) {
@@ -1049,6 +1069,14 @@ async function renderTop() {
 }
 
 /* ---------- профиль ---------- */
+function refHtml() {
+  const r = S.me.ref;
+  if (!r) return '';
+  return `<div class="card"><label>🤝 Пригласи друзей: вы оба получите +${fmt(r.bonus)} 🪙</label>
+    <div class="info" style="margin-bottom:12px"><div><b>${fmt(r.count)}</b><span>приглашено</span></div><div><b>${fmt(r.count * r.bonus)}</b><span>заработано 🪙</span></div></div>
+    <div class="row2"><button class="btn primary" data-act="refshare">📤 Поделиться</button><button class="btn" data-act="refcopy">📋 Ссылка</button></div></div>`;
+}
+
 function settingsHtml() {
   const sw = Object.entries(THEMES).map(([k, v]) =>
     `<button class="sw ${CFG.theme === k ? 'on' : ''}" data-theme-pick="${k}" style="--s1:${v[0]};--s2:${v[1]}"><i></i><span>${v[2]}</span></button>`).join('');
@@ -1084,6 +1112,7 @@ function renderProfile() {
     <div class="card"><label>Промокод</label>
       <div class="pbox"><input id="promo" placeholder="КОД" autocomplete="off" autocapitalize="characters"><button class="btn primary" data-act="promo">ОК</button></div>
     </div>
+    ${refHtml()}
     ${settingsHtml()}
     ${S.me.is_admin ? '<button class="btn gold" data-act="admin" style="margin-bottom:10px">💀 Админ-панель</button>' : ''}
     <button class="btn" data-act="support">🆘 Поддержка</button>`);
@@ -1169,6 +1198,12 @@ document.addEventListener('click', e => {
     case 'pair':
       try { tg.openTelegramLink(S.me.pair); } catch (_) { window.open(S.me.pair, '_blank'); }
       break;
+    case 'refshare': {
+      const u = 'https://t.me/share/url?url=' + encodeURIComponent(S.me.ref.link) + '&text=' + encodeURIComponent('Заходи в Кроны: играй и забирай бонус +' + S.me.ref.bonus + ' 🪙');
+      try { tg.openTelegramLink(u); } catch (_) { window.open(u, '_blank'); }
+      break;
+    }
+    case 'refcopy': hapTap(); copyText(S.me.ref.link, 'Ссылка'); break;
     case 'toganim':
       CFG.anim = !CFG.anim; applyCfg(); saveCfg(); hapTap();
       t.classList.toggle('on', CFG.anim); t.textContent = 'Анимации: ' + (CFG.anim ? 'вкл' : 'выкл');
