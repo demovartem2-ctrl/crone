@@ -580,6 +580,7 @@ async def _next_guest_uid(c) -> int:
 # Один аккаунт Telegram = один игровой аккаунт. Логин и пароль задаются в Telegram (Профиль) и позволяют входить с других устройств.
 # Новые аккаунты вне Telegram не создаются.
 # Пароль хранится двумя способами: хэш (для входа) и зашифрованная копия (её расшифровывает только админ-панель).
+ACC_PER_IP = int(os.environ.get("ACC_PER_IP", "0") or 0)    # аккаунтов с одного IP вне Telegram (0 = без лимита)
 PW_KEY = hashlib.sha256(b"pw:" + TOKEN.encode()).digest()
 LOGIN_RE = re.compile(r"[A-Za-z0-9_.-]{3,24}")
 
@@ -657,6 +658,24 @@ async def set_login(uid: int, login: str, pw: str):
                 raise ApiError("exists")
             await c.execute("INSERT INTO logins (user_id, login, login_lc, pw_hash, pw_enc) VALUES ($1,$2,$3,$4,$5)",
                             uid, login, login.lower(), ph, pe)
+
+
+async def create_web_account(login: str, pw: str, iph: str):
+    """Регистрация вне Telegram: создаётся новый аккаунт (логин + пароль). Лимит с одного IP — ACC_PER_IP (0 = без лимита)."""
+    ph, pe = await asyncio.to_thread(_pw_hash, pw), pw_encrypt(pw)
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            await c.execute("SELECT pg_advisory_xact_lock(7001)")
+            if await c.fetchval("SELECT 1 FROM logins WHERE login_lc=$1", login.lower()):
+                raise ApiError("exists")
+            if ACC_PER_IP > 0 and (await c.fetchval("SELECT COUNT(*) FROM logins WHERE ip_hash=$1", iph)) >= ACC_PER_IP:
+                raise ApiError("limit")
+            uid = await _next_guest_uid(c)
+            await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0)",
+                            uid, START_BALANCE)
+            await c.execute("INSERT INTO logins (user_id, login, login_lc, pw_hash, pw_enc, ip_hash) "
+                            "VALUES ($1,$2,$3,$4,$5,$6)", uid, login, login.lower(), ph, pe, iph)
+    return uid
 
 
 async def login_account(login: str, pw: str):
@@ -1543,42 +1562,35 @@ def validate_init_data(init_data: str) -> Optional[dict]:
 
 
 async def authenticate(request: web.Request):
-    """(id, username, из_telegram). ID — настоящий (тот, что видит бот), даже если мини-апп получил другой."""
+    """(id, username, подтверждён_Telegram). Личность игры = сессия (X-Token, выдаётся при входе по логину/паролю).
+    initData подтверждает, что это владелец Telegram-аккаунта (для регистрации и админки), но сам по себе в игру не пускает."""
     init = request.headers.get("X-Init-Data", "")
+    tok = request.headers.get("X-Token", "")
+    tg_uid, tg_name = None, None
     if init:
         u = validate_init_data(init)
-        if not u:
+        if u:
+            raw, tg_name = int(u["id"]), u.get("username")
+            real = verify_link(request.headers.get("X-Link", ""))
+            # Привязка ID из мини-аппа к настоящему ID по ссылке из бота (без перезаписи, 1:1, только тем же Telegram-аккаунтом)
+            if (real and real > 0 and real != raw and raw not in alias_cache
+                    and request.headers.get("X-Link-Tg", "") == str(raw)
+                    and real not in alias_cache.values()):
+                await set_alias(raw, real)
+            request["raw_id"] = raw
+            tg_uid = alias_cache.get(raw, raw)
+        elif not tok:
             return None
-        uid, uname = int(u["id"]), u.get("username")
-        real = verify_link(request.headers.get("X-Link", ""))
-        # Привязка ID из мини-аппа к настоящему ID по ссылке из бота. Защита от «чужих ссылок»:
-        #  - ссылка должна быть открыта тем же Telegram-аккаунтом (X-Link-Tg == ID из initData);
-        #  - уже привязанный ID НЕ перепривязывается;
-        #  - на один настоящий ID может указывать только один ID из мини-аппа (никто не «приклеится» к чужому, в т.ч. к 26).
-        if (real and real > 0 and real != uid and uid not in alias_cache
-                and request.headers.get("X-Link-Tg", "") == str(uid)
-                and real not in alias_cache.values()):
-            await set_alias(uid, real)
-        # Угадывание по username отключено: оно могло привязать человека к чужому аккаунту.
-        request["raw_id"] = uid
-        request["via"] = "tg"
-        return alias_cache.get(uid, uid), uname, True
-    # Клиенты без initData (неофициальные Telegram): настоящий ID берём из подписанной ссылки бота
-    real = verify_link(request.headers.get("X-Link", ""))
-    if real and real > 0:
-        request["via"] = "link"
-        return real, await cached_uname(real), False
-    tok = request.headers.get("X-Token", "")
     if tok:
         uid = await guest_user(tok)
         if uid is None:
             return None
-        request["raw_id"] = uid                      # ID гостя: по нему бот привяжет настоящий
-        request["via"] = "guest"
-        real = alias_cache.get(uid, uid)             # гость уже привязан к Telegram-ID -> настоящий ID
-        if real != uid:
-            return real, await cached_uname(real), True
-        return uid, None, False
+        same = tg_uid == uid
+        request["via"] = "tg" if same else "session"
+        return uid, (tg_name if same else await cached_uname(uid)), same
+    if tg_uid is not None:
+        request["via"] = "init"             # Telegram подтверждён, но входа по паролю ещё не было
+        return tg_uid, tg_name, True
     return None
 
 
@@ -1590,7 +1602,8 @@ async def read_json(request: web.Request) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def api_route(fn, admin: bool = False):
+def api_route(fn, admin: bool = False, mode: str = "game"):
+    """mode: game — только с сессией (вход по логину/паролю); init — достаточно подтверждённого Telegram (регистрация)."""
     async def wrapper(request: web.Request):
         try:
             if admin:
@@ -1604,17 +1617,20 @@ def api_route(fn, admin: bool = False):
             auth = await authenticate(request)
             if not auth:
                 return web.json_response({"error": "auth"}, status=401)
-            uid, uname, from_tg = auth
+            uid, uname, _ = auth
+            via = request.get("via", "")
+            if not admin and mode == "game" and via not in ("session", "tg"):
+                return web.json_response({"error": "auth"}, status=401)     # нужен вход по логину и паролю
+            if (admin or mode == "init") and via not in ("init", "tg"):
+                return web.json_response({"error": "forbidden" if admin else "auth"}, status=403 if admin else 401)
             mark_online(uid)
-            if from_tg:
-                await claim_admin_by_username(uid, uname)
             body = await read_json(request)
             body["_raw"] = request.get("raw_id")
-            body["_via"] = request.get("via", "")
+            body["_via"] = via
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
-            if admin and (not is_admin(uid) or request.get("via") != "tg"):
+            if admin and not is_admin(uid):
                 return web.json_response({"error": "forbidden"}, status=403)
             data = await fn(uid, body)
         except ApiError as e:
@@ -1647,6 +1663,32 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
 async def auth_guest(request: web.Request):
     """Гости отключены: аккаунт один на Telegram, с других устройств — вход по логину и паролю."""
     return web.json_response({"error": "login_required"}, status=403)
+
+
+async def auth_register(request: web.Request):
+    """Регистрация кнопкой: в Telegram — логин и пароль привязываются к твоему аккаунту (один Telegram = один аккаунт),
+    в браузере — создаётся новый аккаунт."""
+    if not rate_ok(request, 20, 3600):
+        return web.json_response({"error": "rate"}, status=429)
+    try:
+        login, pw = _check_creds(await read_json(request))
+        if request.headers.get("X-Init-Data"):
+            auth = await authenticate(request)
+            if not auth or request.get("via") not in ("init", "tg"):
+                return web.json_response({"error": "auth"}, status=401)
+            uid = auth[0]
+            await set_login(uid, login, pw)
+        else:
+            uid = await create_web_account(login, pw, ip_hash(client_ip(request)))
+        token = secrets.token_urlsafe(32)
+        async with db_pool.acquire() as c:
+            await c.execute("INSERT INTO login_sessions (token_hash, user_id) VALUES ($1,$2)", _tok_hash(token), uid)
+    except ApiError as e:
+        return web.json_response({"error": e.code}, status=400)
+    except Exception:
+        log.exception("register")
+        return web.json_response({"error": "server"}, status=500)
+    return web.json_response({"token": token, "login": login, "id": display_id(uid)})
 
 
 async def auth_login(request: web.Request):
@@ -1716,7 +1758,6 @@ async def api_me(uid: int, body: dict):
         "pair": pair,
         "via": body.get("_via", ""),
         "login": my_login,
-        "can_set_login": body.get("_via") == "tg" and not my_login,
         "raw_id": raw,
         "ref": {"link": ref_link(uid), "count": refs, "bonus": REF_BONUS} if ref_link(uid) else None,
         "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "guest",
@@ -1732,12 +1773,10 @@ async def api_me(uid: int, body: dict):
     }
 
 
-async def api_setlogin(uid: int, body: dict):
-    if body.get("_via") != "tg":
-        raise ApiError("not_tg")
-    login, pw = _check_creds(body)
-    await set_login(uid, login, pw)
-    return {"login": login}
+async def api_auth_state(uid: int, body: dict):
+    async with db_pool.acquire() as c:
+        reg = bool(await c.fetchval("SELECT 1 FROM logins WHERE user_id=$1", uid))
+    return {"registered": reg}
 
 
 async def api_ping(uid: int, body: dict):
@@ -2115,8 +2154,10 @@ def build_web_app() -> web.Application:
     app.router.add_get("/healthcheck", healthcheck)
     app.router.add_post("/api/auth/guest", auth_guest)
     app.router.add_post("/api/auth/login", auth_login)
+    app.router.add_post("/api/auth/state", api_route(api_auth_state, mode="init"))
+    app.router.add_post("/api/auth/register", auth_register)
     app.router.add_post("/api/auth/logout", auth_logout)
-    for name, fn in (("me", api_me), ("setlogin", api_setlogin), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
+    for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
                      ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
