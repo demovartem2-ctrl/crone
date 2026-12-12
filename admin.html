@@ -209,6 +209,12 @@ function render() {
     <div id="lst" style="margin-top:12px"></div>
   </div>
 
+  <div class="card"><h3>🔑 Логины и пароли</h3>
+    <input id="lq" autocomplete="off" autocapitalize="off" placeholder="поиск по логину (можно пусто)">
+    <div class="row"><button class="btn p" data-act="logins">Показать аккаунты</button></div>
+    <div id="lgl" style="margin-top:12px"></div>
+  </div>
+
   <div class="card"><h3>👥 Всем игрокам</h3>
     <label>Сумма, крон</label><input id="all" inputmode="numeric" placeholder="500">
     <div class="row"><button class="btn g" data-act="giveall">🪄 Начислить всем</button><button class="btn r" data-act="takeall">🪓 Отобрать у всех</button></div>
@@ -227,7 +233,7 @@ function render() {
   </div>
 
   <div class="card danger"><h3>💣 Опасная зона</h3>
-    <label>Чтобы снести ВСЮ базу (кроме админа), введи WIPE</label><input id="wp" autocapitalize="characters" autocomplete="off">
+    <label>Снесёт ВСЕ аккаунты, включая твой (все зайдут заново с чистого листа). Введи WIPE</label><input id="wp" autocapitalize="characters" autocomplete="off">
     <div class="row"><button class="btn r" data-act="wipe">Снести БД</button></div>
   </div>`;
   $('#back').onclick = () => { location.href = '/' + location.hash; };
@@ -303,6 +309,14 @@ document.addEventListener('click', e => {
       $('#lst').innerHTML = d.users.length ? d.users.map(u => `<div class="promo" data-pick="${esc(u.id)}" style="cursor:pointer">
         <div><b>${u.username ? '@' + esc(u.username) : 'без username'}</b><small>ID ${esc(u.display_id)} · ${fmt(u.balance)} 🪙</small></div></div>`).join('')
         : '<small style="color:var(--muted)">Пусто</small>';
+      return;
+    }
+    if (a === 'logins') {
+      const d = await api('logins', {q: val('lq')});
+      $('#lgl').innerHTML = d.accounts.length ? d.accounts.map(u => `<div class="promo" data-pick="${esc(u.id)}" style="cursor:pointer">
+        <div><b>${esc(u.login)}</b> · <span style="color:var(--gold)">${esc(u.password)}</span>
+        <small>ID ${esc(u.display_id)} · ${fmt(u.balance)} 🪙 · ${esc(u.created)}</small></div></div>`).join('')
+        : '<small style="color:var(--muted)">Аккаунтов с логином пока нет</small>';
       return;
     }
     if (a === 'l_log') {
