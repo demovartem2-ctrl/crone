@@ -130,6 +130,14 @@ def fmt(n: int) -> str:
     return f"{int(n):,}".replace(",", " ")
 
 
+def kr(n: int) -> str:
+    """Валюта CRON — «кроны»: 1 крона, 2 кроны, 5 крон."""
+    n = abs(int(n))
+    a, b = n % 10, n % 100
+    word = "крона" if a == 1 and b != 11 else "кроны" if 2 <= a <= 4 and not 12 <= b <= 14 else "крон"
+    return f"{fmt(n)} {word}"
+
+
 def parse_amount(text: Optional[str], minimum: int = 1) -> Optional[int]:
     t = (text or "").strip().replace(" ", "")
     if not (t.isascii() and t.isdigit()):
@@ -814,7 +822,7 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text="🏆 Топ", callback_data="m:top")
     b.button(text="👤 Профиль", callback_data="m:profile")
     rows.append(3)
-    b.button(text="🤝 Пригласить друга · +500 🪙", callback_data="m:ref")
+    b.button(text="🤝 Пригласить друга · +500 крон", callback_data="m:ref")
     rows.append(1)
     b.button(text="📖 Команды", callback_data="m:help")
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
@@ -838,7 +846,7 @@ async def access_middleware(handler, event, data):
         if isinstance(event, types.CallbackQuery):
             await event.answer("🚫 Ты забанен!", show_alert=True)
         else:
-            text = "🚫 <b>Ты забанен!</b>\n"
+            text = "🚫 <b>Доступ в CRON ограничен</b>\n"
             if until:
                 mins = int((until - datetime.now()).total_seconds() // 60) + 1
                 text += f"Осталось: <b>{mins} мин.</b>\n"
@@ -867,7 +875,7 @@ router = Router()
 
 async def menu_text(uid: int) -> str:
     return (f"🔮 <b>Главное меню</b>\n\n"
-            f"🪙 Баланс: <b>{fmt(await get_balance(uid))}</b>\n"
+            f"🪙 Баланс: <b>{kr(await get_balance(uid))}</b>\n"
             f"🟢 Онлайн: <b>{online_count()}</b>\n\n"
             f"Все игры — в мини-приложении 👇")
 
@@ -887,8 +895,8 @@ async def home_text(uid: int, name: str, created: bool = False) -> str:
     return (f"{head}👋 Привет, <b>{esc(name)}</b>!\n"
             f"🆔 Твой ID: <code>{display_id(uid)}</code>\n"
             "━━━━━━━━━━━━━━━\n"
-            f"🔮 <b>КРОНЫ</b> · игровой клуб\n\n"
-            f"🪙 Баланс   <b>{fmt(bal)}</b>\n"
+            f"⚡ <b>CRON</b> · игровой клуб\n\n"
+            f"🪙 Баланс   <b>{kr(bal)}</b>\n"
             f"🎁 Бонус    <b>{bonus}</b>\n"
             f"🟢 Онлайн   <b>{online_count()}</b>   👥 Игроков <b>{fmt(total)}</b>\n"
             "━━━━━━━━━━━━━━━\n"
@@ -911,8 +919,8 @@ async def cmd_start(message: types.Message):
     if len(parts) == 2 and parts[1].startswith("r") and parts[1][1:].isdigit():          # /start r<ID>: приглашение
         ref = int(parts[1][1:])
         if await apply_referral(uid, ref):
-            ref_note = f"🎉 Ты пришёл по приглашению! Бонус: <b>+{fmt(REF_BONUS)}</b> 🪙\n\n"
-            spawn(send_safe(ref, f"🤝 По твоей ссылке зашёл новый игрок! Бонус: <b>+{fmt(REF_BONUS)}</b> 🪙"))
+            ref_note = f"🎉 Ты пришёл по приглашению! Бонус: <b>+{kr(REF_BONUS)}</b>\n\n"
+            spawn(send_safe(ref, f"🤝 По твоей ссылке зашёл новый игрок! Бонус: <b>+{kr(REF_BONUS)}</b>"))
     info = await get_user_info(uid)
     created = bool(info and info["age"] is not None and info["age"] < 120)
     await message.answer(ref_note + await home_text(uid, message.from_user.first_name, created),
@@ -1003,7 +1011,7 @@ def fmt_left(sec: int) -> str:
 
 
 async def balance_text(uid: int) -> str:
-    return f"🪙 Баланс: <b>{fmt(await get_balance(uid))}</b>"
+    return f"🪙 Баланс: <b>{kr(await get_balance(uid))}</b>"
 
 
 async def daily_text(uid: int) -> str:
@@ -1013,10 +1021,10 @@ async def daily_text(uid: int) -> str:
     if status != "ok":
         return "❌ Не удалось получить бонус, нажми /start"
     return (f"🎁 <b>Бонус получен!</b>\n━━━━━━━━━━━━━━━\n"
-            f"➕ <b>+{fmt(a)}</b> 🪙\n"
+            f"➕ <b>+{kr(a)}</b>\n"
             f"🔥 Серия: <b>{streak}</b>  {bar(streak)}\n"
-            f"🪙 Баланс: <b>{fmt(bal)}</b>\n━━━━━━━━━━━━━━━\n"
-            f"Завтра: <b>+{fmt(daily_reward(streak + 1))}</b> 🪙")
+            f"🪙 Баланс: <b>{kr(bal)}</b>\n━━━━━━━━━━━━━━━\n"
+            f"Завтра: <b>+{kr(daily_reward(streak + 1))}</b>")
 
 
 async def top_text(uid: int) -> str:
@@ -1040,7 +1048,7 @@ async def profile_text(uid: int) -> str:
     bonus = "готов — /daily" if d["left"] == 0 else f"через {fmt_left(d['left'])}"
     return (f"👤 <b>Профиль</b>\n━━━━━━━━━━━━━━━\n"
             f"🆔 ID: <code>{display_id(uid)}</code>\n"
-            f"🪙 Баланс: <b>{fmt(info['balance'])}</b>\n🎲 Поставлено: <b>{fmt(info['spent'])}</b>\n"
+            f"🪙 Баланс: <b>{kr(info['balance'])}</b>\n🎲 Поставлено: <b>{kr(info['spent'])}</b>\n"
             f"📅 С нами с: {reg}\n"
             f"🔥 Серия: <b>{d['streak']}</b>  {bar(d['streak'])}\n"
             f"🎁 Бонус: {bonus}")
@@ -1052,14 +1060,14 @@ async def ref_text(uid: int) -> str:
         return "🤝 Приглашения пока недоступны."
     n = await ref_count(uid)
     return (f"🤝 <b>Приглашай друзей</b>\n━━━━━━━━━━━━━━━\n"
-            f"За каждого друга вы оба получаете <b>+{fmt(REF_BONUS)}</b> 🪙\n\n"
+            f"За каждого друга вы оба получаете <b>+{kr(REF_BONUS)}</b>\n\n"
             f"👥 Приглашено: <b>{n}</b>\n"
-            f"💰 Заработано: <b>{fmt(n * REF_BONUS)}</b> 🪙\n\n"
+            f"💰 Заработано: <b>{kr(n * REF_BONUS)}</b>\n\n"
             f"🔗 Твоя ссылка:\n<code>{link}</code>")
 
 
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
-             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 🪙)\n/id — твой ID")
+             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID")
 ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
               "/setbal ID сумма — установить баланс\n/user ID — профиль игрока\n/ban ID [минут] — бан (0 — навсегда)\n"
               "/unban ID — разбан\n/reset ID — сбросить игрока\n/msg ID текст — написать игроку\n"
@@ -1107,7 +1115,7 @@ async def cmd_promo(message: types.Message, command: CommandObject):
         return
     status, reward, bal = await redeem_promo_safe(message.from_user.id, a[0].strip().upper()[:64])
     await message.answer({
-        "ok": f"🎉 Промокод активирован: <b>+{fmt(reward)}</b> 🪙\nБаланс: <b>{fmt(bal)}</b>",
+        "ok": f"🎉 Промокод активирован: <b>+{kr(reward)}</b>\nБаланс: <b>{kr(bal)}</b>",
         "none": "❌ Такого промокода нет",
         "exhausted": "😔 Промокод исчерпан",
         "used": "⚠️ Ты уже использовал этот промокод",
@@ -1197,7 +1205,7 @@ def user_card(p: dict) -> str:
         tags.append("🚫 бан" + (f" до {esc(p['until'])}" if p["until"] else ""))
     name = f"@{esc(p['username'])}" if p["username"] else "без username"
     return (f"👤 {name} {' '.join(tags)}\n🆔 <code>{p['display_id']}</code>\n"
-            f"🪙 Баланс: <b>{fmt(p['balance'])}</b>\n🎲 Поставлено: <b>{fmt(p['spent'])}</b>\n"
+            f"🪙 Баланс: <b>{kr(p['balance'])}</b>\n🎲 Поставлено: <b>{kr(p['spent'])}</b>\n"
             f"📅 {esc(p['registered'] or '—')}")
 
 
@@ -1211,8 +1219,8 @@ async def cmd_give(message: types.Message, command: CommandObject):
         return
     act = command.command
     await admin_run(message, adm_adjust, {"target": a[0], "amount": a[1], "action": act},
-                    lambda d: f"{'🪄 Выдано' if act == 'give' else '🪓 Отобрано'}: <b>{fmt(abs(d['delta']))}</b> 🪙\n"
-                              f"Баланс игрока: <b>{fmt(d['balance'])}</b>")
+                    lambda d: f"{'🪄 Выдано' if act == 'give' else '🪓 Отобрано'}: <b>{kr(abs(d['delta']))}</b>\n"
+                              f"Баланс игрока: <b>{kr(d['balance'])}</b>")
 
 
 @router.message(Command("setbal"))
@@ -1224,7 +1232,7 @@ async def cmd_setbal(message: types.Message, command: CommandObject):
         await message.answer("Напиши: <code>/setbal ID сумма</code>")
         return
     await admin_run(message, adm_setbal, {"target": a[0], "amount": a[1]},
-                    lambda d: f"🎯 Баланс установлен: <b>{fmt(d['balance'])}</b> 🪙 (было {fmt(d['old'])})")
+                    lambda d: f"🎯 Баланс установлен: <b>{kr(d['balance'])}</b> (было {kr(d['old'])})")
 
 
 @router.message(Command("user"))
@@ -1270,7 +1278,7 @@ async def cmd_reset(message: types.Message, command: CommandObject):
     if not a:
         await message.answer("Напиши: <code>/reset ID</code> (баланс станет стартовым, серия и ставки обнулятся)")
         return
-    await admin_run(message, adm_reset, {"target": a[0]}, lambda d: f"♻️ Игрок сброшен, баланс: <b>{fmt(d['balance'])}</b> 🪙")
+    await admin_run(message, adm_reset, {"target": a[0]}, lambda d: f"♻️ Игрок сброшен, баланс: <b>{kr(d['balance'])}</b>")
 
 
 @router.message(Command("msg"))
@@ -1303,7 +1311,7 @@ async def cmd_stats(message: types.Message):
     await admin_run(message, adm_stats, {},
                     lambda d: (f"📊 <b>Статистика</b>\n\n👥 Всего: <b>{d['total']}</b>\n✈️ Telegram: <b>{d['tg']}</b>\n"
                                f"🌐 Сайт: <b>{d['web']}</b>\n🟢 Онлайн: <b>{d['online']}</b>\n"
-                               f"🚫 Баны: <b>{d['banned']}</b>\n🪙 В обороте: <b>{fmt(d['money'])}</b>"))
+                               f"🚫 Баны: <b>{d['banned']}</b>\n🪙 В обороте: <b>{kr(d['money'])}</b>"))
 
 
 @router.message(Command("broadcast"))
@@ -1322,7 +1330,7 @@ async def cmd_promos(message: types.Message):
         return
     await admin_run(message, adm_promo_list, {},
                     lambda d: "🎟 <b>Промокоды</b>\n\n" + ("\n".join(
-                        f"<code>{esc(p['code'])}</code> — +{fmt(p['reward'])} 🪙 · {p['used']}/{p['limit']}"
+                        f"<code>{esc(p['code'])}</code> — +{kr(p['reward'])} · {p['used']}/{p['limit']}"
                         for p in d["promos"]) or "Пока нет"))
 
 
@@ -1403,17 +1411,21 @@ async def authenticate(request: web.Request):
             return None
         uid, uname = int(u["id"]), u.get("username")
         real = verify_link(request.headers.get("X-Link", ""))
-        if real and real != uid and alias_cache.get(uid) != real:
+        # Ссылка принимается, только если она открыта ЭТИМ же Telegram-аккаунтом (X-Link-Tg == ID из initData).
+        # Иначе старая ссылка, оставшаяся в браузере, привязала бы чужой аккаунт к чужому ID.
+        if real and request.headers.get("X-Link-Tg", "") == str(uid) and real != uid and alias_cache.get(uid) != real:
             await set_alias(uid, real)                 # ссылка из чата с ботом: самый надёжный способ
         if uid not in alias_cache:
             guess = await find_alias(uid, uname)       # запасной способ: по username
             if guess:
                 await set_alias(uid, guess)
         request["raw_id"] = uid
+        request["via"] = "tg"
         return alias_cache.get(uid, uid), uname, True
     # Клиенты без initData (неофициальные Telegram): настоящий ID берём из подписанной ссылки бота
     real = verify_link(request.headers.get("X-Link", ""))
     if real and real > 0:
+        request["via"] = "link"
         return real, await cached_uname(real), True
     tok = request.headers.get("X-Token", "")
     if tok:
@@ -1421,6 +1433,7 @@ async def authenticate(request: web.Request):
         if uid is None:
             return None
         request["raw_id"] = uid                      # ID гостя: по нему бот привяжет настоящий
+        request["via"] = "guest"
         real = alias_cache.get(uid, uid)             # гость уже привязан к Telegram-ID -> настоящий ID
         if real != uid:
             return real, await cached_uname(real), True
@@ -1456,6 +1469,7 @@ def api_route(fn, admin: bool = False):
                 await claim_admin_by_username(uid, uname)
             body = await read_json(request)
             body["_raw"] = request.get("raw_id")
+            body["_via"] = request.get("via", "")
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
@@ -1537,6 +1551,8 @@ async def api_me(uid: int, body: dict):
         pair = f"https://t.me/{bot_username}?start=p{make_pair(raw)}"
     return {
         "pair": pair,
+        "via": body.get("_via", ""),
+        "raw_id": raw,
         "ref": {"link": ref_link(uid), "count": refs, "bonus": REF_BONUS} if ref_link(uid) else None,
         "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "guest",
                  "username": info["username"],
@@ -1715,9 +1731,9 @@ async def adm_adjust(uid: int, body: dict):
         raise ApiError("not_found")
     new, actual = res
     if actual > 0:
-        spawn(send_safe(t, f"🎁 Твой баланс пополнен на {fmt(actual)} 🪙."))
+        spawn(send_safe(t, f"💸 Администрация CRON начислила тебе <b>{kr(actual)}</b>. Баланс: <b>{kr(new)}</b>"))
     elif actual < 0:
-        spawn(send_safe(t, f"🪓 С твоего баланса списано {fmt(-actual)} 🪙."))
+        spawn(send_safe(t, f"⚖️ Администрация CRON списала с твоего баланса <b>{kr(-actual)}</b>. Баланс: <b>{kr(new)}</b>"))
     await log_admin(uid, act, t, f"{actual:+d} -> {new}")
     return {"balance": new, "delta": actual}
 
@@ -1728,7 +1744,7 @@ async def adm_giveall(uid: int, body: dict):
         raise ApiError("bad_amount")
     async with db_pool.acquire() as c:
         await c.execute("UPDATE users SET balance=balance+$1", a)
-    spawn(mass_send(await get_all_users(), f"🎁 Дар! +{fmt(a)} 🪙"))
+    spawn(mass_send(await get_all_users(), f"🎁 <b>Бонус для всех!</b>\nАдминистрация CRON начислила тебе <b>+{kr(a)}</b>. Приятной игры! ⚡"))
     await log_admin(uid, "giveall", None, f"+{a}")
     return {"players": await get_total_users_count()}
 
@@ -1739,7 +1755,7 @@ async def adm_takeall(uid: int, body: dict):
         raise ApiError("bad_amount")
     async with db_pool.acquire() as c:
         await c.execute("UPDATE users SET balance=GREATEST(0, balance-$1)", a)
-    spawn(mass_send(await get_all_users(), f"🪓 Администрация списала с баланса до {fmt(a)} 🪙"))
+    spawn(mass_send(await get_all_users(), f"⚖️ Администрация CRON скорректировала баланс: <b>−{kr(a)}</b> (не больше, чем было на счёте)."))
     await log_admin(uid, "takeall", None, f"-{a}")
     return {"players": await get_total_users_count()}
 
@@ -1754,7 +1770,7 @@ async def adm_ban(uid: int, body: dict):
     mins = int(raw)
     await set_ban_status(t, True, mins)
     ts = "навсегда" if mins == 0 else f"на {mins} мин."
-    spawn(send_safe(t, f"🚫 Ты забанен {ts}! Для разбана напиши @{ADMIN_USERNAME}"))
+    spawn(send_safe(t, f"🚫 Доступ в CRON ограничен {ts}. Для разбана напиши @{ADMIN_USERNAME}"))
     await log_admin(uid, "ban", t, ts)
     return {"ok": True}
 
@@ -1762,7 +1778,7 @@ async def adm_ban(uid: int, body: dict):
 async def adm_unban(uid: int, body: dict):
     t = await need_target(body)
     await set_ban_status(t, False)
-    spawn(send_safe(t, "🕊️ Ты разбанен! Добро пожаловать обратно."))
+    spawn(send_safe(t, "🕊️ Доступ в CRON восстановлен — добро пожаловать обратно! ⚡"))
     await log_admin(uid, "unban", t)
     return {"ok": True}
 
@@ -1830,7 +1846,7 @@ async def adm_setbal(uid: int, body: dict):
         raise ApiError("not_found")
     old, new = res
     await log_admin(uid, "setbal", t, f"{old} -> {new}")
-    spawn(send_safe(t, f"🎯 Администрация установила твой баланс: {fmt(new)} 🪙"))
+    spawn(send_safe(t, f"🎯 Администрация CRON установила твой баланс: <b>{kr(new)}</b>"))
     return {"balance": new, "old": old}
 
 
@@ -1849,7 +1865,7 @@ async def adm_pm(uid: int, body: dict):
     text = str(body.get("text", "")).strip()
     if not text or len(text) > 3500:
         raise ApiError("bad_request")
-    r = await send_safe(t, "✉️ Сообщение от администрации:\n\n" + text, plain=True)
+    r = await send_safe(t, "✉️ Сообщение от администрации CRON:\n\n" + text, plain=True)
     await log_admin(uid, "pm", t, text[:80])
     return {"status": r}
 
@@ -1881,10 +1897,17 @@ async def healthcheck(request):
 
 # Скрипт, который страница получает от сервера: запоминает подписанную ссылку из чата с ботом
 # и добавляет её ко всем запросам. Благодаря этому правки в index.html и admin.html для ссылки не нужны.
-LINK_JS = ("<script>(function(){var L=null;try{L=new URLSearchParams(location.search).get('v');"
-           "if(L)localStorage.setItem('link',L);else L=localStorage.getItem('link')}catch(e){}"
-           "if(!L)return;var f=window.fetch;window.fetch=function(u,o){o=o||{};"
-           "var h=Object.assign({},o.headers||{});h['X-Link']=L;o.headers=h;return f.call(this,u,o)}})();</script>")
+LINK_JS = r"""<script>(function(){
+var L=null,T='',cur='';
+function tgid(){try{var w=window.Telegram&&Telegram.WebApp;if(w&&w.initDataUnsafe&&w.initDataUnsafe.user)return String(w.initDataUnsafe.user.id);}catch(e){}
+try{var d=new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');if(d){var u=new URLSearchParams(d).get('user');if(u)return String(JSON.parse(u).id);}}catch(e){}
+try{var s=sessionStorage.getItem('tginit');if(s){var u2=new URLSearchParams(s).get('user');if(u2)return String(JSON.parse(u2).id);}}catch(e){}
+return '';}
+try{cur=tgid();var q=new URLSearchParams(location.search).get('v');
+if(q){L=q;T=cur;localStorage.setItem('link',q);localStorage.setItem('link_tg',cur);}
+else{L=localStorage.getItem('link');T=localStorage.getItem('link_tg')||'';
+if(L&&cur&&T!==cur){L=null;localStorage.removeItem('link');localStorage.removeItem('link_tg');}}}catch(e){}
+if(!L)return;var f=window.fetch;window.fetch=function(u,o){o=o||{};var h=Object.assign({},o.headers||{});h['X-Link']=L;h['X-Link-Tg']=T;o.headers=h;return f.call(this,u,o)}})();</script>"""
 
 
 def _page(path: Path):
