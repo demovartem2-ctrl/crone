@@ -313,6 +313,7 @@ async def wipe_all():
             await c.execute("DELETE FROM user_promo_uses")
             await c.execute("DELETE FROM promocodes")
             await c.execute("DELETE FROM guest_accounts")
+            guest_cache.clear()
             await c.execute("DELETE FROM web_sessions WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM web_accounts WHERE user_id <> ALL($1::bigint[])", keep)
             await c.execute("DELETE FROM users WHERE user_id <> ALL($1::bigint[])", keep)
@@ -339,6 +340,7 @@ async def init_db():
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS guest_accounts (user_id BIGINT PRIMARY KEY, "
                         "token_hash TEXT UNIQUE NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS ref_by BIGINT")
         await c.execute("CREATE TABLE IF NOT EXISTS admin_log (id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT NOW(), "
                         "admin_id BIGINT, action TEXT, target BIGINT, detail TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
@@ -417,6 +419,37 @@ async def set_ban_status(uid: int, status: bool, minutes: int = 0):
         else:
             await c.execute("UPDATE users SET is_banned=FALSE, ban_until=NULL WHERE user_id=$1", uid)
     status_cache.pop(uid, None)
+
+
+REF_BONUS = 500
+
+
+async def ref_count(uid: int) -> int:
+    async with db_pool.acquire() as c:
+        return await c.fetchval("SELECT COUNT(*) FROM users WHERE ref_by=$1", uid) or 0
+
+
+async def apply_referral(new_uid: int, ref_uid: int) -> bool:
+    """Приглашение: оба получают бонус. Только для нового игрока и только один раз."""
+    if new_uid <= 0 or ref_uid <= 0 or new_uid == ref_uid:
+        return False
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            row = await c.fetchrow(
+                "SELECT ref_by, EXTRACT(EPOCH FROM (NOW()-registered_at))::float8 AS age "
+                "FROM users WHERE user_id=$1 FOR UPDATE", new_uid)
+            if not row or row["ref_by"] is not None or row["age"] is None or row["age"] > 600:
+                return False
+            if not await c.fetchval("SELECT 1 FROM users WHERE user_id=$1", ref_uid):
+                return False
+            await c.execute("UPDATE users SET ref_by=$1, balance=balance+$2 WHERE user_id=$3", ref_uid, REF_BONUS, new_uid)
+            await c.execute("UPDATE users SET balance=balance+$1 WHERE user_id=$2", REF_BONUS, ref_uid)
+    status_cache.pop(new_uid, None)
+    return True
+
+
+def ref_link(uid: int) -> Optional[str]:
+    return f"https://t.me/{bot_username}?start=r{uid}" if bot_username and uid > 0 else None
 
 
 async def log_admin(admin_id: int, action: str, target: Optional[int] = None, detail: str = ""):
@@ -507,9 +540,35 @@ async def create_guest():
     return uid, token
 
 
+guest_cache: dict = {}       # хэш токена -> ID гостя (чтобы не ходить в БД на каждый запрос)
+uname_cache: dict = {}       # ID -> (время, username)
+
+
 async def guest_user(token: str) -> Optional[int]:
+    h = _tok_hash(token)
+    uid = guest_cache.get(h)
+    if uid is not None:
+        return uid
     async with db_pool.acquire() as c:
-        return await c.fetchval("SELECT user_id FROM guest_accounts WHERE token_hash=$1", _tok_hash(token))
+        uid = await c.fetchval("SELECT user_id FROM guest_accounts WHERE token_hash=$1", h)
+    if uid is not None:
+        if len(guest_cache) > 20000:
+            guest_cache.clear()
+        guest_cache[h] = uid
+    return uid
+
+
+async def cached_uname(uid: int) -> Optional[str]:
+    now = time.time()
+    c = uname_cache.get(uid)
+    if c and now - c[0] < 120:
+        return c[1]
+    async with db_pool.acquire() as cn:
+        u = await cn.fetchval("SELECT username FROM users WHERE user_id=$1", uid)
+    if len(uname_cache) > 20000:
+        uname_cache.clear()
+    uname_cache[uid] = (now, u)
+    return u
 
 
 # ======================= ПРОМОКОДЫ =======================
@@ -746,9 +805,8 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     if WEBAPP_URL:
         # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
-        b.button(text="🎡 Колесо фортуны · НОВИНКА", web_app=WebAppInfo(url=app_url(uid, "/", "wheel")))
         b.button(text="🌐 Открыть в браузере", url=WEBAPP_URL)
-        rows += [1, 1, 1]
+        rows += [1, 1]
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
@@ -756,6 +814,8 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text="🏆 Топ", callback_data="m:top")
     b.button(text="👤 Профиль", callback_data="m:profile")
     rows.append(3)
+    b.button(text="🤝 Пригласить друга · +500 🪙", callback_data="m:ref")
+    rows.append(1)
     b.button(text="📖 Команды", callback_data="m:help")
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
     rows.append(2)
@@ -847,9 +907,15 @@ async def cmd_start(message: types.Message):
             await message.answer(f"✅ Готово! В мини-приложении теперь показывается твой настоящий ID: "
                                  f"<code>{uid}</code>.\nЗакрой игру и открой снова.")
             return
+    ref_note = ""
+    if len(parts) == 2 and parts[1].startswith("r") and parts[1][1:].isdigit():          # /start r<ID>: приглашение
+        ref = int(parts[1][1:])
+        if await apply_referral(uid, ref):
+            ref_note = f"🎉 Ты пришёл по приглашению! Бонус: <b>+{fmt(REF_BONUS)}</b> 🪙\n\n"
+            spawn(send_safe(ref, f"🤝 По твоей ссылке зашёл новый игрок! Бонус: <b>+{fmt(REF_BONUS)}</b> 🪙"))
     info = await get_user_info(uid)
     created = bool(info and info["age"] is not None and info["age"] < 120)
-    await message.answer(await home_text(uid, message.from_user.first_name, created),
+    await message.answer(ref_note + await home_text(uid, message.from_user.first_name, created),
                          reply_markup=main_menu_kb(uid))
 
 
@@ -886,6 +952,7 @@ USER_COMMANDS = [
     BotCommand(command="top", description="🏆 Таблица лидеров"),
     BotCommand(command="promo", description="🎟 Активировать промокод"),
     BotCommand(command="profile", description="👤 Мой профиль"),
+    BotCommand(command="invite", description="🤝 Пригласить друга (+500)"),
     BotCommand(command="id", description="🆔 Мой ID"),
     BotCommand(command="help", description="📖 Список команд"),
 ]
@@ -979,8 +1046,20 @@ async def profile_text(uid: int) -> str:
             f"🎁 Бонус: {bonus}")
 
 
+async def ref_text(uid: int) -> str:
+    link = ref_link(uid)
+    if not link:
+        return "🤝 Приглашения пока недоступны."
+    n = await ref_count(uid)
+    return (f"🤝 <b>Приглашай друзей</b>\n━━━━━━━━━━━━━━━\n"
+            f"За каждого друга вы оба получаете <b>+{fmt(REF_BONUS)}</b> 🪙\n\n"
+            f"👥 Приглашено: <b>{n}</b>\n"
+            f"💰 Заработано: <b>{fmt(n * REF_BONUS)}</b> 🪙\n\n"
+            f"🔗 Твоя ссылка:\n<code>{link}</code>")
+
+
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
-             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/id — твой ID")
+             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 🪙)\n/id — твой ID")
 ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
               "/setbal ID сумма — установить баланс\n/user ID — профиль игрока\n/ban ID [минут] — бан (0 — навсегда)\n"
               "/unban ID — разбан\n/reset ID — сбросить игрока\n/msg ID текст — написать игроку\n"
@@ -1008,6 +1087,11 @@ async def cmd_daily(message: types.Message):
 @router.message(Command("top"))
 async def cmd_top(message: types.Message):
     await message.answer(await top_text(message.from_user.id))
+
+
+@router.message(Command("invite"))
+async def cmd_invite(message: types.Message):
+    await message.answer(await ref_text(message.from_user.id))
 
 
 @router.message(Command("profile"))
@@ -1068,6 +1152,8 @@ async def menu_callbacks(cb: types.CallbackQuery):
         text, kb = await top_text(uid), screen_kb(uid)
     elif what == "profile":
         text, kb = await profile_text(uid), screen_kb(uid)
+    elif what == "ref":
+        text, kb = await ref_text(uid), screen_kb(uid)
     elif what == "help":
         text, kb = USER_HELP + (ADMIN_HELP if is_admin(uid) else ""), screen_kb(uid)
     else:
@@ -1328,9 +1414,7 @@ async def authenticate(request: web.Request):
     # Клиенты без initData (неофициальные Telegram): настоящий ID берём из подписанной ссылки бота
     real = verify_link(request.headers.get("X-Link", ""))
     if real and real > 0:
-        async with db_pool.acquire() as c:
-            uname = await c.fetchval("SELECT username FROM users WHERE user_id=$1", real)
-        return real, uname, True
+        return real, await cached_uname(real), True
     tok = request.headers.get("X-Token", "")
     if tok:
         uid = await guest_user(tok)
@@ -1339,9 +1423,7 @@ async def authenticate(request: web.Request):
         request["raw_id"] = uid                      # ID гостя: по нему бот привяжет настоящий
         real = alias_cache.get(uid, uid)             # гость уже привязан к Telegram-ID -> настоящий ID
         if real != uid:
-            async with db_pool.acquire() as c:
-                uname = await c.fetchval("SELECT username FROM users WHERE user_id=$1", real)
-            return real, uname, True
+            return real, await cached_uname(real), True
         return uid, None, False
     return None
 
@@ -1447,13 +1529,15 @@ def read_bet(body: dict) -> int:
 
 
 async def api_me(uid: int, body: dict):
-    info, g, total = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count())
+    info, g, total, refs = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count(),
+                                                ref_count(uid))
     raw = body.get("_raw")
     pair = None
     if raw and bot_username and raw not in alias_cache:
         pair = f"https://t.me/{bot_username}?start=p{make_pair(raw)}"
     return {
         "pair": pair,
+        "ref": {"link": ref_link(uid), "count": refs, "bonus": REF_BONUS} if ref_link(uid) else None,
         "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "guest",
                  "username": info["username"],
                  "balance": info["balance"], "spent": info["spent"],
@@ -1808,8 +1892,10 @@ def _page(path: Path):
         if not path.exists():
             return web.Response(text="OK")
         text = path.read_text("utf-8").replace("</head>", LINK_JS + "</head>", 1)
-        return web.Response(text=text, content_type="text/html", charset="utf-8",
+        resp = web.Response(text=text, content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-cache"})
+        resp.enable_compression()          # страница в 3-4 раза меньше: быстрее открывается на мобильном
+        return resp
     return handler
 
 
