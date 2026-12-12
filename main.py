@@ -106,8 +106,10 @@ FISH = [(0, 3000), (0, 1500), (500, 2000), (1200, 1800), (1500, 900), (2500, 450
 assert sum(w for _, w in FISH) == 10000
 
 MINES_LEVELS = (1, 3, 5, 10, 24)
-MINES_BUFF = float(os.environ.get("MINES_BUFF", "10") or 10)   # бонус к иксам в процентах
+MINES_BUFF = float(os.environ.get("MINES_BUFF", "0") or 0)    # бонус к иксам в процентах (0 = честные 97%)
 MINES_EDGE = 0.97 * (1 + MINES_BUFF / 100)
+if MINES_EDGE >= 1:      # возврат больше 100% = бесконечные деньги: берём забрать после первого камня
+    log.warning("MINES_BUFF=%s даёт возврат %.1f%% — игроки смогут печатать кроны!", MINES_BUFF, MINES_EDGE * 100)
 
 rng = random.SystemRandom()
 db_pool: asyncpg.Pool = None
@@ -1659,6 +1661,7 @@ def public_config() -> dict:
         "upgrader": {"min_bp": UP_MIN_BP, "max_bp": UP_MAX_BP, "rtp": UP_RTP},
         "wheel": {"sectors": WHEEL_SECTORS},
         "fish": [m / 1000 for m, _ in FISH],
+        "daily": {"base": DAILY_BASE, "step": DAILY_STEP},
         "games": {k: {"title": g["title"], "chance": g["chance"], "mult": g["mult_pm"] / 1000}
                   for k, g in INSTANT.items()},
     }
