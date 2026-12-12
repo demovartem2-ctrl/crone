@@ -189,7 +189,7 @@ def display_id(uid: int) -> int:
 #   1) личная кнопка меню / кнопки из чата с ботом открывают мини-апп с подписанной ссылкой,
 #      внутри которой ID, который видит бот;
 #   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один);
-LINK_DAYS = 365
+LINK_DAYS = 30
 LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
 alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
 alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
@@ -240,6 +240,13 @@ def app_url(uid: int, path: str = "", game: str = "") -> str:
 
 async def load_aliases():
     async with db_pool.acquire() as c:
+        # Чистка: к админским ID (26 и др.) не должно быть «приклеенных» чужих ID — кроме закреплённых в ID_ALIAS.
+        # Так всех, кого раньше по ошибке перекидывало на аккаунт 26, вернёт на их собственные ID.
+        bad = [a for a, r in [(r["alias_id"], r["user_id"]) for r in await c.fetch("SELECT alias_id, user_id FROM id_alias")]
+               if r in ADMIN_IDS and FIXED_ALIASES.get(a) != r]
+        if bad:
+            await c.execute("DELETE FROM id_alias WHERE alias_id = ANY($1::bigint[])", bad)
+            log.warning("Удалены ошибочные привязки к админским ID: %s", bad)
         for r in await c.fetch("SELECT alias_id, user_id FROM id_alias"):
             alias_cache[r["alias_id"]] = r["user_id"]
     alias_cache.update(FIXED_ALIASES)
@@ -910,7 +917,7 @@ async def cmd_start(message: types.Message):
     if len(parts) == 2 and parts[1].startswith("p"):          # /start p<код> из кнопки «ID не тот?»
         raw = verify_pair(parts[1][1:])
         if raw:
-            if raw != uid:
+            if raw != uid and alias_cache.get(raw) in (None, uid):
                 await set_alias(raw, uid)
             await message.answer(f"✅ Готово! В мини-приложении теперь показывается твой настоящий ID: "
                                  f"<code>{uid}</code>.\nЗакрой игру и открой снова.")
@@ -1411,14 +1418,15 @@ async def authenticate(request: web.Request):
             return None
         uid, uname = int(u["id"]), u.get("username")
         real = verify_link(request.headers.get("X-Link", ""))
-        # Ссылка принимается, только если она открыта ЭТИМ же Telegram-аккаунтом (X-Link-Tg == ID из initData).
-        # Иначе старая ссылка, оставшаяся в браузере, привязала бы чужой аккаунт к чужому ID.
-        if real and request.headers.get("X-Link-Tg", "") == str(uid) and real != uid and alias_cache.get(uid) != real:
-            await set_alias(uid, real)                 # ссылка из чата с ботом: самый надёжный способ
-        if uid not in alias_cache:
-            guess = await find_alias(uid, uname)       # запасной способ: по username
-            if guess:
-                await set_alias(uid, guess)
+        # Привязка ID из мини-аппа к настоящему ID по ссылке из бота. Защита от «чужих ссылок»:
+        #  - ссылка должна быть открыта тем же Telegram-аккаунтом (X-Link-Tg == ID из initData);
+        #  - уже привязанный ID НЕ перепривязывается;
+        #  - на один настоящий ID может указывать только один ID из мини-аппа (никто не «приклеится» к чужому, в т.ч. к 26).
+        if (real and real > 0 and real != uid and uid not in alias_cache
+                and request.headers.get("X-Link-Tg", "") == str(uid)
+                and real not in alias_cache.values()):
+            await set_alias(uid, real)
+        # Угадывание по username отключено: оно могло привязать человека к чужому аккаунту.
         request["raw_id"] = uid
         request["via"] = "tg"
         return alias_cache.get(uid, uid), uname, True
@@ -1426,7 +1434,7 @@ async def authenticate(request: web.Request):
     real = verify_link(request.headers.get("X-Link", ""))
     if real and real > 0:
         request["via"] = "link"
-        return real, await cached_uname(real), True
+        return real, await cached_uname(real), False
     tok = request.headers.get("X-Token", "")
     if tok:
         uid = await guest_user(tok)
@@ -1473,7 +1481,7 @@ def api_route(fn, admin: bool = False):
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
-            if admin and not is_admin(uid):
+            if admin and (not is_admin(uid) or request.get("via") != "tg"):
                 return web.json_response({"error": "forbidden"}, status=403)
             data = await fn(uid, body)
         except ApiError as e:
@@ -1561,7 +1569,7 @@ async def api_me(uid: int, body: dict):
         "config": public_config(),
         "mines": mines_view(g) if g else None,
         "daily": daily_view(info),
-        "is_admin": is_admin(uid),
+        "is_admin": is_admin(uid) and body.get("_via") == "tg",
         "online": online_count(),
         "total": total,
     }
