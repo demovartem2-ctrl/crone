@@ -460,6 +460,40 @@ header{padding-top:max(14px,env(safe-area-inset-top))}
 .prof .av{width:92px;height:92px;font-size:40px}
 .stat{position:relative;overflow:hidden}
 .stat::after{content:"";position:absolute;right:-18px;top:-18px;width:60px;height:60px;border-radius:50%;background:radial-gradient(circle,rgba(var(--a1rgb),.25),transparent 70%)}
+/* --- рыбалка --- */
+.g-fish{--c1:#0ea5e9;--c2:#14b8a6}
+.gcard.wide2{grid-column:span 2;min-height:128px}
+.gcard.wide2 .art{width:150px;height:96px;top:14px;right:12px}
+.gcard.wide2 small{max-width:52%}
+.art .fl{animation:bobb 2.6s ease-in-out infinite}
+@keyframes bobb{50%{transform:translateY(7px)}}
+.art .fj{animation:fjump 3.4s ease-in-out infinite}
+@keyframes fjump{0%,55%{transform:translate(0,30px) rotate(0)}75%{transform:translate(24px,-8px) rotate(-30deg)}100%{transform:translate(52px,34px) rotate(40deg)}}
+.a-fish{background:#0b1d3a}
+.fs-sky{position:absolute;inset:0 0 120px 0;background:linear-gradient(180deg,#ff9e5e,#ffcf8a 55%,#ffe9bf)}
+.fs-sky .sun{position:absolute;left:62%;top:46px;width:62px;height:62px;border-radius:50%;background:radial-gradient(circle,#fff6c9,#ffd45e 60%,#ff9e3d);box-shadow:0 0 50px 14px rgba(255,200,100,.7)}
+.fs-sky .cl{position:absolute;height:14px;border-radius:14px;background:rgba(255,255,255,.7);filter:blur(1px);animation:cld 40s linear infinite}
+.fs-sky .c1{top:30px;left:-90px;width:70px}.fs-sky .c2{top:70px;left:-160px;width:100px;animation-duration:60s;animation-delay:-20s;opacity:.6}
+@keyframes cld{to{transform:translateX(560px)}}
+.fs-water{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(180deg,#2a9fd6,#1469a8 45%,#0b3566);overflow:hidden}
+.fs-water::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(100deg,rgba(255,255,255,.06) 0 2px,transparent 2px 18px)}
+.fs-water .wv{position:absolute;left:0;top:-8px;width:200%;height:18px;animation:wvm 6s linear infinite}
+.fs-water .w2{top:-3px;animation-duration:9s;animation-direction:reverse}
+@keyframes wvm{to{transform:translateX(-50%)}}
+.fs-dock{position:absolute;left:0;bottom:0;width:120px;height:60px;z-index:3;background:repeating-linear-gradient(90deg,#8a5a2b 0 16px,#6f4520 16px 18px);clip-path:polygon(0 0,100% 40%,100% 100%,0 100%);border-top:3px solid #b57a3c}
+.fs-rod{position:absolute;left:0;bottom:0;z-index:4;pointer-events:none}
+.fs-line{position:absolute;left:0;top:0;z-index:4;pointer-events:none;overflow:visible}
+#bob{z-index:5}
+.rip{position:absolute;z-index:2;width:12px;height:5px;margin:-3px 0 0 -6px;border:2px solid rgba(255,255,255,.8);border-radius:50%;animation:rip 1.2s ease-out forwards;pointer-events:none}
+@keyframes rip{to{width:90px;height:26px;margin:-13px 0 0 -45px;opacity:0}}
+.catchtag{display:flex;justify-content:space-between;align-items:center;margin:-4px 0 4px;padding:11px 16px;border-radius:16px;background:rgba(255,255,255,.06);border:1px solid var(--line,rgba(255,255,255,.12));font-size:17px;opacity:.0;transform:translateY(-8px);transition:.5s var(--spring);height:0;padding-top:0;padding-bottom:0;overflow:hidden}
+.catchtag.show{opacity:1;transform:none;height:46px;padding:11px 16px}
+.catchtag span{font-weight:900;font-size:22px}
+.ftable{padding:8px 12px}
+.frow{display:grid;grid-template-columns:44px 1fr auto 52px;align-items:center;gap:8px;padding:6px 4px;border-radius:12px;font-size:14px;transition:background .3s}
+.frow .fi{width:44px;height:30px}.frow .fi svg{width:100%;height:100%}
+.frow span{font-weight:800}.frow small{text-align:right;color:var(--muted)}
+.frow.hit{background:rgba(110,231,183,.16);box-shadow:0 0 0 1px rgba(110,231,183,.4) inset}
 </style>
 </head>
 <body>
@@ -490,7 +524,8 @@ header{padding-top:max(14px,env(safe-area-inset-top))}
 
 <script>
 const tg = window.Telegram && Telegram.WebApp;
-const INIT = (tg && tg.initData) || '';
+const qsInit = () => { try { return new URLSearchParams(location.search).get('tgWebAppData') || new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || ''; } catch (e) { return ''; } };
+const INIT = (tg && tg.initData) || qsInit();
 if (INIT) { try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setBackgroundColor('#0b0d12'); } catch (e) {} }
 const CFG_DEF = {theme: 'violet', glow: 70, blur: 14, anim: true, sound: true};
 let CFG = {...CFG_DEF};
@@ -578,6 +613,15 @@ function sfx(k) {
     case 'coin': tone(988, 0, .08, 'square', .04); tone(1319, .07, .22, 'square', .04); break;
   }
 }
+
+/* ---------- защита от вечной загрузки ---------- */
+function showFatal(msg) {
+  const m = document.getElementById('main');
+  if (m && !window.__ready) m.innerHTML = '<div class="hello">⚠️ ' + String(msg).replace(/</g, '&lt;') + '<br><br><button class="btn" style="max-width:220px;margin:0 auto" onclick="location.reload()">Обновить</button></div>';
+}
+window.addEventListener('error', e => showFatal('Ошибка: ' + (e.message || 'скрипт') + (e.lineno ? ' (стр. ' + e.lineno + ')' : '')));
+window.addEventListener('unhandledrejection', e => showFatal('Ошибка: ' + ((e.reason && e.reason.message) || e.reason)));
+setTimeout(() => showFatal('Сервер долго отвечает. Если бот на бесплатном хостинге — он просыпается, подожди минуту и обнови.'), 20000);
 const ERR = {
   funds: 'Недостаточно крон', banned: 'Ты забанен',
   auth: 'Сессия устарела — обнови страницу',
@@ -606,8 +650,10 @@ async function api(path, body = {}) {
   const headers = {'Content-Type': 'application/json'};
   if (INIT) headers['X-Init-Data'] = INIT; else if (TOKEN) headers['X-Token'] = TOKEN;
   let r;
-  try { r = await fetch('/api/' + path, {method: 'POST', headers, body: JSON.stringify(body)}); }
-  catch (e) { throw new Error('Нет связи с сервером'); }
+  const ac = new AbortController(), to = setTimeout(() => ac.abort(), 25000);
+  try { r = await fetch('/api/' + path, {method: 'POST', headers, body: JSON.stringify(body), signal: ac.signal}); }
+  catch (e) { throw new Error(e.name === 'AbortError' ? 'Сервер не ответил, обнови страницу' : 'Нет связи с сервером'); }
+  finally { clearTimeout(to); }
   let d = {};
   try { d = await r.json(); } catch (e) {}
   if (!r.ok) {
@@ -823,12 +869,14 @@ const ART = {
   upgrader: () => `<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="36" fill="none" stroke="rgba(255,255,255,.25)" stroke-width="9"/><circle cx="50" cy="50" r="36" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-dasharray="70 400" transform="rotate(-90 50 50)"/><g class="needle"><path d="M50 3l7 13H43z" fill="#fff"/></g><text x="50" y="59" text-anchor="middle" font-size="24" font-weight="800" fill="#fff">x2</text></svg>`,
   basket: () => `<svg viewBox="0 0 100 100"><rect x="80" y="8" width="5" height="44" rx="2" fill="#fff"/><path d="M52 40h30" stroke="#ff7a1a" stroke-width="4" stroke-linecap="round"/><path d="M55 42l5 22M66 42v24M77 42l-5 22" stroke="rgba(255,255,255,.8)" stroke-width="1.5"/><g class="bb"><g transform="translate(0,0)"><circle cx="14" cy="14" r="13" fill="url(#gBask)" stroke="#7a3206" stroke-width="1.5"/><path d="M1 14h26M14 1v26" stroke="#5c2305" stroke-width="1.6"/></g></g></svg>`,
   football: () => `<svg viewBox="0 0 100 100"><rect x="18" y="8" width="64" height="44" rx="3" fill="none" stroke="#fff" stroke-width="4"/><path d="M22 12l56 36M34 8l44 40M50 8l28 26M22 28l36 24" stroke="rgba(255,255,255,.35)" stroke-width="1.2"/><g class="sb"><circle cx="44" cy="30" r="12" fill="url(#gSoc)" stroke="#2a2d38" stroke-width="1.4"/><polygon points="44,24 49,28 47,34 41,34 39,28" fill="#1b1b22"/></g></svg>`,
+  fish: () => `<svg viewBox="0 0 150 96"><path d="M0 60Q19 52 38 60T75 60T113 60T150 60V96H0z" fill="rgba(255,255,255,.28)"/><g class="fl"><ellipse cx="92" cy="50" rx="7" ry="10" fill="#fff"/><path d="M85 50a7 10 0 0 1 14 0z" fill="#ff3d54"/><path d="M92 8V40" stroke="rgba(255,255,255,.8)" stroke-width="1.5"/></g><g class="fj"><path d="M20 40C28 28 44 27 54 34L66 28V52L54 46C44 54 28 52 20 40Z" fill="#ffc21f"/><circle cx="28" cy="38" r="2.4" fill="#fff"/><circle cx="27.6" cy="38" r="1.2" fill="#111"/></g></svg>`,
   dice: () => `<svg viewBox="0 0 110 100"><g class="dc1"><rect x="10" y="30" width="48" height="48" rx="10" fill="#fff"/><circle cx="24" cy="44" r="4.5" fill="#c4112f"/><circle cx="34" cy="54" r="4.5" fill="#c4112f"/><circle cx="44" cy="64" r="4.5" fill="#c4112f"/></g><g class="dc2"><rect x="56" y="24" width="44" height="44" rx="10" fill="#fff"/><circle cx="68" cy="36" r="4" fill="#222"/><circle cx="88" cy="36" r="4" fill="#222"/><circle cx="78" cy="46" r="4" fill="#222"/><circle cx="68" cy="56" r="4" fill="#222"/><circle cx="88" cy="56" r="4" fill="#222"/></g></svg>`
 };
 
 function renderGames() {
   if (S.game === 'mines') return renderMines();
   if (S.game === 'upgrader') return renderUpgrader();
+  if (S.game === 'fish') return renderFish();
   if (S.game) return renderInstant(S.game);
   const g = S.cfg.games;
   const pc = k => Math.round(g[k].chance * 100);
@@ -837,9 +885,10 @@ function renderGames() {
     {k: 'upgrader', cls: 'g-up', t: 'Апгрейдер', s: 'Сам выбери шанс и икс', b: '0.01% – 75%'},
     {k: 'basket', cls: 'g-basket', t: 'Баскетбол', s: 'Бросок на удачу', b: `${pc('basket')}% · x${g.basket.mult}`},
     {k: 'football', cls: 'g-foot', t: 'Футбол', s: 'Пенальти, решает случай', b: `${pc('football')}% · x${g.football.mult}`},
-    {k: 'dice', cls: 'g-dice', t: 'Кости', s: 'Риск ради крупного икса', b: `${pc('dice')}% · x${g.dice.mult}`}
+    {k: 'dice', cls: 'g-dice', t: 'Кости', s: 'Риск ради крупного икса', b: `${pc('dice')}% · x${g.dice.mult}`},
+    {k: 'fish', cls: 'g-fish wide2', t: 'Рыбалка', s: 'Закинь удочку — вдруг клюнет сундук x100', b: 'до x100'}
   ];
-  const kk = {mines: 'mines', upgrader: 'upgrader', basket: 'basket', football: 'football', dice: 'dice'};
+  const kk = {mines: 'mines', upgrader: 'upgrader', basket: 'basket', football: 'football', dice: 'dice', fish: 'fish'};
   setView(`
     <div class="hero">
       <i class="fc" style="--x:8%;--d:0s">🪙</i><i class="fc" style="--x:38%;--d:2.2s">✨</i><i class="fc" style="--x:60%;--d:4.1s">🪙</i><i class="fc" style="--x:90%;--d:5.2s">✨</i>
@@ -1315,116 +1364,4 @@ function renderMinesPlay() {
     </div>
     <div class="prog"><span>💎 найдено <b id="mFound">0</b> из ${safe}</span><span>💣 мин: <b>${g.diff}</b></span></div>
     <div class="meter"><i id="mProg" style="width:0"></i></div>
-    ${boardHtml(g.opened, null)}
-    <button class="btn gold" id="mCash" data-act="mcash"></button>`, true);
-  liveMines();
-}
-
-function liveMines() {
-  const g = S.mines;
-  if (!g || !$('#mMult')) return;
-  const has = g.opened.length > 0, safe = 25 - g.diff;
-  $('#mMult').textContent = 'x' + g.mult.toFixed(2);
-  $('#mPay').textContent = has ? fmt(g.payout) : '—';
-  $('#mFound').textContent = g.opened.length;
-  $('#mProg').style.width = (g.opened.length / safe * 100) + '%';
-  const b = $('#mCash');
-  b.disabled = !has;
-  b.textContent = has ? `💰 Забрать ${fmt(g.payout)}` : 'Открой клетку';
-}
-
-function renderMinesEnd() {
-  const e = S.minesEnd;
-  const banner = e.type === 'boom'
-    ? `<div class="res lose" style="display:block;margin:0 0 6px">💥 Бабах! Ставка <b>${fmt(e.bet)}</b> 🪙 сгорела</div>`
-    : `<div class="res win" style="display:block;margin:0 0 6px">${e.type === 'win' ? '🎉 Все клетки открыты! ' : '💰 Забрано '}<b>+${fmt(e.payout)}</b> 🪙</div>`;
-  setView(`
-    <div class="top"><button class="back" data-act="back">‹</button><h2>Мины</h2></div>
-    ${banner}
-    ${boardHtml(e.opened, {mines: e.mines, hit: e.hit})}
-    <button class="btn primary" data-act="mretry">Играть снова</button>`, true);
-  requestAnimationFrame(() => requestAnimationFrame(() =>
-    document.querySelectorAll('.cell[data-late]').forEach(c => c.classList.add('flip'))));
-}
-
-function shockwave(x, y) {
-  const w = document.createElement('div');
-  w.className = 'wave'; w.style.cssText = `left:${x}px;top:${y}px;width:340px;height:340px`;
-  document.body.appendChild(w); setTimeout(() => w.remove(), 800);
-}
-
-async function minesStart() {
-  const bet = readBet();
-  if (!bet) return;
-  const d = await api('mines/start', {diff: S.mDiff, bet});
-  S.mines = d.game;
-  setBalance(d.balance);
-  hapTap(); sfx('tap');
-  renderMines();
-}
-
-async function minesOpen(idx) {
-  const d = await api('mines/open', {idx});
-  const c = document.querySelector(`.cell[data-cell="${idx}"]`);
-  if (d.status === 'safe' || d.status === 'dup') {
-    S.mines = d.game; hapTap(); sfx('gem');
-    if (c) {
-      c.classList.remove('load');
-      c.className = 'cell is-gem flip new'; c.disabled = true;
-      c.querySelector('.bk').innerHTML = ICON.gem;
-      const [x, y] = elCenter(c);
-      burst(x, y, {n: 14, colors: ['#9ff7e0', '#34d399', '#fff'], speed: 4.5, g: .08, life: 34, size: 7, add: true, shape: 'star'});
-    }
-    liveMines();
-    const m = $('#mMult'); if (m) { m.classList.remove('bump'); void m.offsetWidth; m.classList.add('bump'); }
-    return;
-  }
-  S.mines = null;
-  setBalance(d.balance);
-  S.minesEnd = d.status === 'boom'
-    ? {type: 'boom', bet: d.bet, mines: d.mines, opened: d.opened, hit: d.hit}
-    : {type: 'win', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
-  if (d.status === 'boom') {
-    hapNote('error'); sfx('boom');
-    if (c) {
-      c.classList.remove('load'); c.className = 'cell is-hit flip';
-      c.querySelector('.bk').innerHTML = ICON.boom;
-      const [x, y] = elCenter(c);
-      shockwave(x, y);
-      burst(x, y, {n: 50, colors: ['#ff3d54', '#ff8a1f', '#ffd34d', '#fff'], speed: 11, g: .25, life: 55, size: 9, add: true});
-      burst(x, y, {n: 14, colors: ['#333', '#555'], speed: 5, g: -.02, life: 70, size: 14, shape: 'circle', add: false});
-    }
-    const b = $('#board'); if (b) b.classList.add('shake');
-    const v = document.createElement('div'); v.className = 'vig'; document.body.appendChild(v); setTimeout(() => v.remove(), 950);
-    await sleep(900);
-  } else { hapNote('success'); confetti(); sfx('win'); }
-  renderMines();
-}
-
-async function minesCash() {
-  const d = await api('mines/cashout');
-  S.mines = null;
-  setBalance(d.balance);
-  S.minesEnd = {type: 'cash', payout: d.payout, mines: d.mines, opened: d.opened, hit: -1};
-  hapNote('success'); confetti(); sfx('win');
-  renderMines();
-}
-
-/* ---------- лидеры ---------- */
-async function renderTop() {
-  setView('<div class="hello"><div class="spinner"></div>Загрузка…</div>');
-  try {
-    const d = await api('top');
-    const medals = ['🥇', '🥈', '🥉'];
-    const t = d.top;
-    const av = r => { const [a, b] = hue(r.name); return `style="--h1:${a};--h2:${b}"`; };
-    const ini = r => esc((String(r.name)[0] || '?').toUpperCase());
-    let html = `<div class="top"><h2>🏆 Таблица лидеров</h2></div>`;
-    if (!t.length) html += '<div class="hello">Пока никого нет — стань первым!</div>';
-    else if (t.length >= 3) {
-      const pd = (r, i, cls) => `<div class="pd ${cls} ${r.me ? 'me' : ''}">${i === 0 ? `<div class="crown">${ICON.crown}</div>` : ''}
-        <div class="avt" ${av(r)}>${ini(r)}</div><div class="m">${medals[i]}</div>
-        <div class="nm">${esc(r.name)}</div><div class="b">${fmt(r.balance)} 🪙</div></div>`;
-      html += `<div class="podium" style="margin-top:20px">${pd(t[1], 1, 'p2')}${pd(t[0], 0, 'p1')}${pd(t[2], 2, 'p3')}</div>`;
-      t.slice(3).forEach((r, i) => {
-        html += `<div class="lb ${r.me ? 'me' : ''}" style="animation-delay:${.3 + i * .04}s"><div class="n">${i + 4}</div><div class="avt" ${av(r)}>${ini(r)}</div><div class="nm">${esc(r.name)}</div><div c
+    ${boardHtml(g
