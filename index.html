@@ -8,7 +8,7 @@
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{--bg:#0f212e;--bg2:#0b1822;--p:#1a2c38;--p2:#213743;--p3:#2a4252;--line:#2f4553;--text:#fff;--mut:#b1bad3;--dim:#7f8fa6;
---g:#00e701;--g2:#00c801;--gsh:#009c00;--btxt:#04210a;--sh:40;--gglow:var(--gglow);--red:#ff4d4d;--gold:#ffb703;--blue:#3b82f6;--r:8px}
+--g:#00e701;--g2:#00c801;--gsh:#009c00;--ghi:#5dff5d;--btxt:#04210a;--sh:40;--gglow:var(--gglow);--red:#ff4d4d;--gold:#ffb703;--blue:#3b82f6;--r:8px}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.4 Inter,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 body{overflow:hidden;user-select:none;-webkit-user-select:none}
@@ -179,6 +179,48 @@ header,nav{box-shadow:0 0 calc(var(--sh)*.3px) rgba(0,0,0,calc(var(--sh)/100*.7)
 .themes button.on{border-color:#fff;transform:scale(1.12)}
 .cp{display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}
 .cp input[type=color]{width:44px;height:32px;border:1px solid var(--line);border-radius:6px;background:none;padding:2px}
+
+/* живая строка */
+.live{flex:none;display:flex;align-items:center;gap:10px;padding:7px 14px;background:linear-gradient(90deg,color-mix(in srgb,var(--g) 16%,transparent),transparent 70%);border-bottom:1px solid var(--line)}
+.live .pulse{position:relative;width:10px;height:10px;border-radius:50%;background:var(--g);flex:none}
+.live .pulse::after{content:'';position:absolute;inset:-5px;border-radius:50%;border:2px solid var(--g);animation:ping 1.6s ease-out infinite}
+@keyframes ping{0%{transform:scale(.4);opacity:.9}100%{transform:scale(1.5);opacity:0}}
+.live .on{font-size:11px;font-weight:800;letter-spacing:1.4px;color:var(--g)}
+.live .cnt{font-size:20px;font-weight:800;line-height:1}
+.live .sp{flex:1}
+.live .tot{font-size:12px;color:var(--mut);font-weight:600}.live .tot b{color:var(--text)}
+/* кнопки */
+.btn{position:relative;overflow:hidden;background:linear-gradient(180deg,var(--p3),var(--p2));border:1px solid var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.12),0 3px 0 rgba(0,0,0,.35);letter-spacing:.2px}
+.btn:active{transform:translateY(2px);box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 1px 0 rgba(0,0,0,.35)}
+.btn.g{background:linear-gradient(180deg,var(--ghi),var(--g) 52%,var(--g2));border:0;text-transform:uppercase;letter-spacing:.9px;font-weight:800;height:50px;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.6),inset 0 -2px 0 rgba(0,0,0,.14),0 4px 0 var(--gsh),0 12px 20px -8px var(--gglow)}
+.btn.g:active{transform:translateY(3px);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),inset 0 -2px 0 rgba(0,0,0,.14),0 1px 0 var(--gsh),0 4px 10px -6px var(--gglow)}
+.btn.g svg{width:18px;height:18px;flex:none}
+.btn.g:not(.s):not([disabled])::after{content:'';position:absolute;top:0;left:-60%;width:36%;height:100%;background:linear-gradient(100deg,transparent,rgba(255,255,255,.5),transparent);transform:skewX(-20deg);animation:shine 3.8s ease-in-out infinite}
+@keyframes shine{0%,55%{left:-60%}100%{left:130%}}
+.btn.g.s{height:36px;text-transform:none;letter-spacing:.2px}
+.btn[disabled]{filter:saturate(.5)}
+.rip{position:absolute;border-radius:50%;background:rgba(255,255,255,.4);transform:scale(0);animation:rip .6s ease-out forwards;pointer-events:none}
+@keyframes rip{to{transform:scale(1);opacity:0}}
+.presets button,.seg button{background:linear-gradient(180deg,var(--p3),var(--p2));border:1px solid var(--line);box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 2px 0 rgba(0,0,0,.3)}
+.presets button:active,.seg button:active{transform:translateY(1px)}
+.seg button.on{background:linear-gradient(180deg,var(--ghi),var(--g));color:var(--btxt);border-color:transparent;box-shadow:inset 0 1px 0 rgba(255,255,255,.55),0 2px 0 var(--gsh)}
+.back{background:linear-gradient(180deg,var(--p3),var(--p2));box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 2px 0 rgba(0,0,0,.3)}
+/* вип и лента */
+.vip .top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.vip .badge{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;font-weight:800;color:#0b1822;flex:none}
+.vip b{display:block}.vip small{color:var(--mut)}
+.bar{height:8px;border-radius:4px;background:var(--bg);overflow:hidden;border:1px solid var(--line)}
+.bar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,var(--g2),var(--ghi));transition:width .8s var(--ease)}
+.feed{overflow:hidden;white-space:nowrap;border:1px solid var(--line);border-radius:var(--r);background:var(--p);margin-bottom:14px;position:relative;height:38px}
+.feed::before,.feed::after{content:'';position:absolute;top:0;bottom:0;width:28px;z-index:2;pointer-events:none}
+.feed::before{left:0;background:linear-gradient(90deg,var(--p),transparent)}.feed::after{right:0;background:linear-gradient(-90deg,var(--p),transparent)}
+.feed .trk{display:inline-flex;gap:26px;padding:0 14px;height:100%;align-items:center;animation:mq var(--d,30s) linear infinite}
+@keyframes mq{to{transform:translateX(-50%)}}
+.feed span{font-size:13px;color:var(--mut);font-weight:600}.feed b{color:var(--g)}.feed em{font-style:normal;color:var(--gold);font-weight:800}
+.feed .none{padding:0 14px;line-height:36px;color:var(--mut);font-size:13px;animation:none}
+.hist{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line);font-size:13.5px}.hist:last-child{border:0}
+.hist.w b{color:var(--g)}.hist.l b{color:var(--red)}.hist span{color:var(--mut)}
 </style>
 </head>
 <body>
@@ -188,6 +230,7 @@ header,nav{box-shadow:0 0 calc(var(--sh)*.3px) rgba(0,0,0,calc(var(--sh)/100*.7)
     <div class="bal num" id="balbox"><svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="10"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="800" fill="#1a2c38">К</text></svg><span id="bal">0</span></div>
     <div class="idc" id="idc">ID <span class="num" id="uid">—</span></div>
   </header>
+  <div class="live" id="live"></div>
   <main id="main"><div class="skel"></div><div class="skel"></div></main>
   <nav id="nav"></nav>
 </div>
@@ -258,6 +301,7 @@ const I = {
   top: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4v1a3 3 0 0 0 3 3M17 6h3v1a3 3 0 0 1-3 3M12 14v4M8 20h8"/></svg>',
   user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"/></svg>',
   copy: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>'
 };
 const ART = {
@@ -333,7 +377,7 @@ const mix = (a, b, t) => { const x = hx(a), y = hx(b); return toHex(x.map((v, i)
 function applyTheme() {
   const r = document.documentElement.style, lum = c => { const [R, G, B] = hx(c); return (R * .299 + G * .587 + B * .114); };
   const set = (k, v) => r.setProperty(k, v);
-  set('--g', TH.g); set('--g2', mix(TH.g, '#000000', .12)); set('--gsh', mix(TH.g, '#000000', .35));
+  set('--ghi', mix(TH.g, '#ffffff', .28)); set('--g', TH.g); set('--g2', mix(TH.g, '#000000', .12)); set('--gsh', mix(TH.g, '#000000', .35));
   set('--btxt', lum(TH.g) > 140 ? '#0b1822' : '#ffffff'); set('--gglow', mix(TH.g, TH.bg, .5) + '99');
   set('--bg', TH.bg); set('--bg2', TH.menu);
   set('--p', mix(TH.bg, '#ffffff', .07)); set('--p2', mix(TH.bg, '#ffffff', .12)); set('--p3', mix(TH.bg, '#ffffff', .19));
@@ -357,7 +401,7 @@ async function pingNow() {
   try {
     const p = await api('ping', {}, 1);
     failN = 0; setConn('ok');
-    if (!S.busy) { setBal(p.balance, false); S.me.online = p.online; const o = $('#onl'); if (o) o.textContent = p.online; }
+    if (!S.busy) { setBal(p.balance, false); S.me.online = p.online; S.me.total = p.total; renderLive(); const nf = JSON.stringify(p.feed || []); if (nf !== JSON.stringify(S.me.feed || [])) { S.me.feed = p.feed || []; const fe = $('#feed'); if (fe) fe.innerHTML = feedHTML(); } }
     return true;
   } catch (e) { failN++; setConn(failN > 1 ? 'off' : 'wait'); return false; }
 }
@@ -435,22 +479,59 @@ function getBet() {
   const b = S.bet;
   if (!b || b < S.cfg.min_bet) { toast('Минимальная ставка ' + S.cfg.min_bet); return 0; }
   if (b > S.bal) { toast(ERR.funds); return 0; }
+  S.me.user.spent += b;
   return b;
 }
 function result(win, text) {
+  pushHist(TITLES[S.route] || S.route, win, text);
   const r = $('#res'); if (!r) return;
   r.className = 'res ' + (win ? 'w' : 'l'); r.textContent = text;
   if (win) { sfx.win(); } else sfx.lose();
 }
 
+/* ---------- уровень, лента, история ---------- */
+const LV = [[0, 'Новичок', '#8fa1b2'], [5000, 'Бронза', '#cd7f32'], [25000, 'Серебро', '#cfd8e3'], [100000, 'Золото', '#ffb703'], [500000, 'Платина', '#7dd3fc'], [2000000, 'Бриллиант', '#c084fc']];
+function vipInfo() {
+  const sp = S.me.user.spent; let i = 0; while (i + 1 < LV.length && sp >= LV[i + 1][0]) i++;
+  const nx = LV[i + 1], pr = nx ? Math.min(100, (sp - LV[i][0]) / (nx[0] - LV[i][0]) * 100) : 100;
+  return {i, name: LV[i][1], col: LV[i][2], nx, pr, sp};
+}
+function vipCard() {
+  const v = vipInfo();
+  return `<div class="card vip"><div class="top"><div class="badge" style="background:${v.col}">${v.i + 1}</div><div style="flex:1"><b>${v.name}</b><small>${v.nx ? 'До уровня «' + v.nx[1] + '»: ' + fmt(v.nx[0] - v.sp) : 'Максимальный уровень'}</small></div><small class="num">${fmt(v.sp)}</small></div><div class="bar"><i style="width:${v.pr}%"></i></div></div>`;
+}
+function feedHTML() {
+  const f = S.me.feed || [], GN = {mines: 'Мины', wheel: 'Колесо', upgrader: 'Апгрейдер', fish: 'Рыбалка', basket: 'Баскетбол', football: 'Футбол', dice: 'Кости'};
+  if (!f.length) return '<div class="none">Лента крупных выигрышей. Станешь в ней первым?</div>';
+  const one = f.map(w => `<span>${esc(w.n)} · ${GN[w.g] || w.g} <b>x${w.m}</b> <em>+${fmt(w.p)}</em></span>`).join('');
+  return `<div class="trk" style="--d:${Math.max(18, f.length * 5)}s">${one}${one}</div>`;
+}
+function renderLive() {
+  const el = $('#live'); if (!el || !S.me) return;
+  el.innerHTML = `<i class="pulse"></i><span class="on">ОНЛАЙН</span><b class="cnt num">${fmt(S.me.online)}</b><span class="sp"></span><span class="tot">Игроков <b class="num">${fmt(S.me.total)}</b></span>`;
+}
+let HIST = []; try { HIST = JSON.parse(localStorage.getItem('hist') || '[]'); } catch (e) {}
+function pushHist(g, win, text) {
+  HIST.unshift({g, w: win, t: text}); HIST = HIST.slice(0, 20);
+  try { localStorage.setItem('hist', JSON.stringify(HIST)); } catch (e) {}
+}
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest('.btn'); if (!b || b.disabled) return;
+  const r = b.getBoundingClientRect(), d = Math.max(r.width, r.height) * 2, s = document.createElement('span');
+  s.className = 'rip'; s.style.cssText = `width:${d}px;height:${d}px;left:${e.clientX - r.left - d / 2}px;top:${e.clientY - r.top - d / 2}px`;
+  b.appendChild(s); setTimeout(() => s.remove(), 650);
+});
+
 /* ---------- лобби ---------- */
 function vLobby() {
   const d = S.me.daily;
   $('#main').innerHTML = `
+  <div class="feed" id="feed">${feedHTML()}</div>
+  ${vipCard()}
   <div class="card daily" id="daily"></div>
   <h2>Игры</h2>
   <div class="grid">${GAMES.map(g => `<button class="tile ${g.c}" data-go="${g.k}"><div class="art">${g.art}</div>${g.tag ? `<span class="tag">${g.tag}</span>` : ''}<b>${g.t}</b><small>${g.s}</small></button>`).join('')}</div>
-  <p class="note" style="text-align:center;margin:14px 0 0"><span id="onl">${S.me.online}</span> онлайн · ${fmt(S.me.total)} игроков<br>Крон — виртуальная валюта, вывода нет.</p>`;
+  <p class="note" style="text-align:center;margin:14px 0 0">Крон — виртуальная валюта, вывода нет.</p>`;
   drawDaily();
 }
 function fmtLeft(s) { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h} ч ${m} мин` : `${Math.max(1, m)} мин`; }
@@ -481,6 +562,7 @@ async function vTop() {
 function vProfile() {
   const u = S.me.user, ref = S.me.ref;
   $('#main').innerHTML = `
+  ${vipCard()}
   <div class="card"><div class="lbl"><span>Твой ID</span></div>
     <div class="row"><div class="idbig num">${u.display_id}</div><span class="sp"></span><button class="btn s" id="cpid">${I.copy} Копировать</button></div>
     <p class="note" style="margin:8px 0 0">${S.me.guest ? 'Твой ID на этом устройстве.' : 'Это тот же ID, который показывает бот.'}</p></div>
@@ -494,6 +576,7 @@ function vProfile() {
   ${ref ? `<div class="card"><div class="lbl"><span>Приглашения</span><span>${ref.count} друзей</span></div>
     <p class="note" style="margin:0 0 10px">За каждого друга +${fmt(ref.bonus)} крон.</p>
     <button class="btn" id="rcp">Копировать ссылку</button></div>` : ''}
+  ${HIST.length ? `<div class="card"><div class="lbl"><span>Последние игры</span></div>${HIST.slice(0, 8).map(x => `<div class="hist ${x.w ? 'w' : 'l'}"><span>${esc(x.g)}</span><b>${esc(x.t)}</b></div>`).join('')}</div>` : ''}
   ${S.me.guest ? '<div class="card"><p class="note" style="margin:0">Аккаунт хранится в этом браузере. Если очистить данные сайта, он пропадёт. Перенести игру можно через бота: команда /web.</p></div>' : ''}
   ${S.me.pair ? `<div class="card"><p class="note" style="margin:0 0 10px">ID здесь не совпадает с ботом? Подтверди аккаунт через бота.</p><a class="btn g" href="${esc(S.me.pair)}" style="text-decoration:none">Исправить ID</a></div>` : ''}
   <div class="card"><div class="lbl"><span>Оформление</span></div>
@@ -537,7 +620,7 @@ function vInstant(k) {
   const pip = n => `<div class="dice3" id="d3">${Array.from({length: 9}, (_, i) => `<i class="${PIPS[n].includes(i) ? 'on' : ''}"></i>`).join('')}</div>`;
   $('#main').innerHTML = head(k, `Шанс ${Math.round(g.chance * 100)}% · выплата x${g.mult}`) +
     `<div class="stage">${k === 'dice' ? pip(3) : sceneHTML(k)}<div class="res" id="res"></div></div>` + betBox() +
-    `<button class="btn g" id="play">Играть</button>`;
+    `<button class="btn g" id="play">${I.play}Играть</button>`;
   bindBet();
   $('#play').onclick = () => guard(async () => {
     const bet = getBet(); if (!bet) return;
@@ -597,7 +680,7 @@ function vWheel() {
   $('#main').innerHTML = head('wheel', 'Крути и забирай') +
     `<div class="stage"><div class="wheelw"><div class="ptr"></div>${wheelSVG(secs)}</div><div class="res" id="res"></div>
     <div class="legend">${uniq.map(m => `<span style="color:${m === 0 ? '#8fa1b2' : '#fff'};border-left:4px solid ${WCOL[m] || '#2a4252'}">x${m}</span>`).join('')}</div></div>` + betBox() +
-    `<button class="btn g" id="play">Крутить</button>`;
+    `<button class="btn g" id="play">${I.play}Крутить</button>`;
   bindBet();
   $('#play').onclick = () => guard(async () => {
     const bet = getBet(); if (!bet) return;
@@ -633,7 +716,7 @@ function vUpg() {
     <div class="seg" style="margin-top:8px">${[10, 25, 50, 75].map(p => `<button data-p="${p}">${p}%</button>`).join('')}</div>
     <div class="res" id="res"></div></div>` + betBox() +
     `<div class="card"><div class="kv" style="padding-top:0"><span>Икс</span><b class="num" id="ux"></b></div><div class="kv" style="border:0;padding-bottom:0"><span>Выигрыш</span><b class="num" id="upay"></b></div></div>
-    <button class="btn g" id="play">Апгрейд</button>`;
+    <button class="btn g" id="play">${I.play}Апгрейд</button>`;
   const upd = () => {
     const bp = S.upbp;
     $('#arc').setAttribute('stroke-dasharray', `${C * bp / 10000} ${C}`);
@@ -675,7 +758,7 @@ function vFish() {
     <path d="M0 110q37-10 75 0t75 0 75 0 75 0" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="2"/>
     <line x1="150" y1="0" x2="150" id="line" y2="70" stroke="#d7e3ec" stroke-width="1.5"/><g id="bob" style="transform:translateY(0)"><circle cx="150" cy="70" r="7" fill="#ff4d4d"/><path d="M143 70a7 7 0 0 1 14 0z" fill="#fff"/></g></svg>
     <div class="catch" id="catch"></div></div><div class="res" id="res" style="padding-top:6px"></div></div>` + betBox() +
-    `<button class="btn g" id="play">Забросить</button><div class="card" style="margin-top:12px"><div class="lbl"><span>Выплаты</span></div><div class="ptable">${tbl}</div></div>`;
+    `<button class="btn g" id="play">${I.play}Забросить</button><div class="card" style="margin-top:12px"><div class="lbl"><span>Выплаты</span></div><div class="ptable">${tbl}</div></div>`;
   bindBet();
   $('#play').onclick = () => guard(async () => {
     const bet = getBet(); if (!bet) return;
@@ -718,7 +801,7 @@ function drawMines(full) {
   $('#mstat').innerHTML = act ? `<div class="mstat"><div><small>Ставка</small><b class="num">${fmt(MG.bet)}</b></div><div><small>Икс</small><b class="num">x${MG.mult.toFixed(2)}</b></div><div><small>Забрать</small><b class="num" style="color:var(--g)">${fmt(MG.payout)}</b></div></div>` : '';
   $('#mctl').innerHTML = act
     ? `<button class="btn g" id="cash" ${MG.opened.length ? '' : 'disabled'}>Забрать ${fmt(MG.payout)}</button>`
-    : `<div class="card"><div class="lbl"><span>Мин на поле</span></div><div class="seg" id="diff">${L.map(l => `<button data-d="${l}" class="${S.mdiff === l ? 'on' : ''}">${l}</button>`).join('')}</div></div>${betBox()}<button class="btn g" id="start">Начать игру</button>`;
+    : `<div class="card"><div class="lbl"><span>Мин на поле</span></div><div class="seg" id="diff">${L.map(l => `<button data-d="${l}" class="${S.mdiff === l ? 'on' : ''}">${l}</button>`).join('')}</div></div>${betBox()}<button class="btn g" id="start">${I.play}Начать игру</button>`;
   if (act) $('#cash').onclick = cashout;
   else {
     bindBet();
@@ -806,7 +889,7 @@ async function boot() {
   S.cfg = S.me.config; S.bet = Math.max(S.cfg.min_bet, S.cfg.presets[2] || 100);
   $('#uid').textContent = S.me.user.display_id; setBal(S.me.user.balance, false);
   $('#idc').onclick = () => copy(String(S.me.user.display_id));
-  $('#boot').style.display = 'none';
+  $('#boot').style.display = 'none'; renderLive();
   let g = ''; try { g = new URLSearchParams(location.search).get('g') || ''; } catch (e) {}
   drawNav(); go(TITLES[g] ? g : S.me.mines ? 'mines' : 'lobby');
   const tick = () => { if (S.me.daily.left > 0) S.me.daily.left = Math.max(0, S.me.daily.left - 60); if (S.route === 'lobby') drawDaily(); };
