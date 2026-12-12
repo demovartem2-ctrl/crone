@@ -99,6 +99,11 @@ WHEEL_SECTORS = [0.0, 1.5, 0.5, 2.0, 0.0, 1.5, 0.5, 3.0, 0.0, 2.0, 5.0, 10.0]
 # Апгрейдер: шанс в сотых долях процента (1 = 0.01%, 7500 = 75%), RTP 97%
 UP_MIN_BP, UP_MAX_BP, UP_RTP = 1, 7500, 9700
 
+# Рыбалка: (икс в промилле, вес из 10000). Возврат игроку 96.35%.
+FISH = [(0, 3000), (0, 1500), (500, 2000), (1200, 1800), (1500, 900), (2500, 450),
+        (5000, 200), (10000, 100), (25000, 40), (100000, 10)]
+assert sum(w for _, w in FISH) == 10000
+
 MINES_LEVELS = (1, 3, 5, 10, 24)
 MINES_BUFF = float(os.environ.get("MINES_BUFF", "10") or 10)   # бонус к иксам в процентах
 MINES_EDGE = 0.97 * (1 + MINES_BUFF / 100)
@@ -203,7 +208,7 @@ def uid_from_display(n: int) -> list:
 #   1) личная кнопка меню / кнопки из чата с ботом открывают мини-апп с подписанной ссылкой,
 #      внутри которой ID, который видит бот;
 #   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один);
-LINK_DAYS = 30
+LINK_DAYS = 7
 LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
 alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
 alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
@@ -341,16 +346,16 @@ async def wipe_all():
             await c.execute("DELETE FROM mines_games")
             await c.execute("DELETE FROM user_promo_uses")
             await c.execute("DELETE FROM promocodes")
-            await c.execute("DELETE FROM guest_accounts")
-            await c.execute("DELETE FROM logins")
-            await c.execute("DELETE FROM login_sessions")
+            await c.execute("DELETE FROM acc_ip")
+            await c.execute("DELETE FROM web_links")
+            await c.execute("DELETE FROM dev_sessions")
             await c.execute("DELETE FROM id_alias")
             await c.execute("DELETE FROM bot_seen")
             await c.execute("DELETE FROM web_sessions")
             await c.execute("DELETE FROM web_accounts")
             await c.execute("DELETE FROM users")
-    guest_cache.clear()
-    uname_cache.clear()
+    known_uids.clear()
+    sess_cache.clear()
     alias_cache.clear()
     alias_cache.update(FIXED_ALIASES)       # закреплённые вручную (ID_ALIAS) остаются, остальное — с нуля
     alias_miss.clear()
@@ -368,20 +373,25 @@ async def init_db():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=2, max_size=10, ssl=ctx,
-                                        statement_cache_size=0)
+    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx,
+                                        statement_cache_size=0, timeout=20, command_timeout=20,
+                                        max_inactive_connection_lifetime=40)
     async with db_pool.acquire() as c:
         if SCHEMA_FILE.exists():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
         await c.execute("CREATE TABLE IF NOT EXISTS app_meta (k TEXT PRIMARY KEY, v TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
-        await c.execute("CREATE TABLE IF NOT EXISTS guest_accounts (user_id BIGINT PRIMARY KEY, "
-                        "token_hash TEXT UNIQUE NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("CREATE TABLE IF NOT EXISTS logins (user_id BIGINT PRIMARY KEY, login TEXT NOT NULL, "
-                        "login_lc TEXT UNIQUE NOT NULL, pw_hash TEXT NOT NULL, pw_enc TEXT NOT NULL, "
-                        "ip_hash TEXT, created_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("CREATE TABLE IF NOT EXISTS login_sessions (token_hash TEXT PRIMARY KEY, "
-                        "user_id BIGINT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("CREATE TABLE IF NOT EXISTS acc_ip (user_id BIGINT PRIMARY KEY, ip_hash TEXT NOT NULL, "
+                        "created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("CREATE INDEX IF NOT EXISTS acc_ip_idx ON acc_ip (ip_hash, created_at)")
+        await c.execute("CREATE SEQUENCE IF NOT EXISTS guest_seq")
+        await c.execute("CREATE TABLE IF NOT EXISTS web_links (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, "
+                        "exp TIMESTAMPTZ NOT NULL)")
+        await c.execute("CREATE TABLE IF NOT EXISTS dev_sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, "
+                        "created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("DROP TABLE IF EXISTS login_sessions")
+        await c.execute("DROP TABLE IF EXISTS logins")
+        await c.execute("DROP TABLE IF EXISTS guest_accounts")
         await c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS ref_by BIGINT")
         await c.execute("CREATE TABLE IF NOT EXISTS admin_log (id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT NOW(), "
                         "admin_id BIGINT, action TEXT, target BIGINT, detail TEXT)")
@@ -564,29 +574,16 @@ async def get_top(limit: int = 10):
 
 # ======================= ГОСТЕВЫЕ АККАУНТЫ (сайт без Telegram и без регистрации) =======================
 # Заходишь на сайт, аккаунт создаётся сам, ID по порядку: 1, 2, 3... Привязан к браузеру (токен в localStorage).
-def _tok_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-async def _next_guest_uid(c) -> int:
-    n = await c.fetchval(
-        "SELECT g FROM generate_series(1, (SELECT COUNT(*) FROM users WHERE user_id <= $1) + 1) g "
-        "WHERE NOT EXISTS (SELECT 1 FROM users WHERE user_id = $1 - g + 1) ORDER BY g LIMIT 1",
-        -GUEST_OFFSET)
-    return -GUEST_OFFSET - int(n) + 1
-
-
-# ======================= ЛОГИН / ПАРОЛЬ =======================
-# Один аккаунт Telegram = один игровой аккаунт. Логин и пароль задаются в Telegram (Профиль) и позволяют входить с других устройств.
-# Новые аккаунты вне Telegram не создаются.
-# Пароль хранится двумя способами: хэш (для входа) и зашифрованная копия (её расшифровывает только админ-панель).
-ACC_PER_IP = int(os.environ.get("ACC_PER_IP", "0") or 0)    # аккаунтов с одного IP вне Telegram (0 = без лимита)
-PW_KEY = hashlib.sha256(b"pw:" + TOKEN.encode()).digest()
-LOGIN_RE = re.compile(r"[A-Za-z0-9_.-]{3,24}")
+# ======================= ОДИН TELEGRAM = ОДИН АККАУНТ =======================
+# Регистрации, логинов, паролей и гостей нет. Аккаунт определяется ТОЛЬКО подписанными данными Telegram (initData).
+# Вход в чужой аккаунт невозможен: подделать подпись без токена бота нельзя, а токены/сессии не выдаются вообще.
+# Защита от мультиаккаунтов: с одного IP за 24 часа можно создать не больше ACC_PER_IP новых аккаунтов.
+ACC_PER_IP = int(os.environ.get("ACC_PER_IP", "5") or 0)
+known_uids: set = set()
 
 
 def client_ip(request: web.Request) -> str:
-    return (request.headers.get("CF-Connecting-IP", "") or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return (request.headers.get("CF-Connecting-Ip", "") or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
             or request.remote or "?")
 
 
@@ -594,148 +591,110 @@ def ip_hash(ip: str) -> str:
     return hashlib.sha256(b"ip:" + TOKEN.encode() + ip.encode()).hexdigest()[:32]
 
 
-def _pw_hash(pw: str, salt: Optional[bytes] = None) -> str:
-    salt = salt or secrets.token_bytes(16)
-    return salt.hex() + "$" + hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, 120_000).hex()
+# ---- Вход из браузера/клиента без Telegram WebApp ----
+# Ссылку выдаёт ТОЛЬКО бот (кнопка «Открыть в браузере»), а бот знает человека по Telegram. Ссылка одноразовая, живёт 10 минут.
+# Страница меняет её на сессию устройства (не больше 3 устройств на аккаунт). Придумать или угадать вход нельзя.
+sess_cache: dict = {}
 
 
-def _pw_check(pw: str, stored: str) -> bool:
-    try:
-        salt_hex, h = stored.split("$")
-        return hmac.compare_digest(_pw_hash(pw, bytes.fromhex(salt_hex)).split("$")[1], h)
-    except Exception:
-        return False
+def _th(t: str) -> str:
+    return hashlib.sha256(b"tok:" + TOKEN.encode() + t.encode()).hexdigest()
 
 
-def _keystream(nonce: bytes, n: int) -> bytes:
-    out, i = b"", 0
-    while len(out) < n:
-        out += hmac.new(PW_KEY, nonce + i.to_bytes(4, "big"), hashlib.sha256).digest()
-        i += 1
-    return out[:n]
+async def make_web_link(uid: int) -> str:
+    t = secrets.token_urlsafe(24)
+    async with db_pool.acquire() as c:
+        await c.execute("DELETE FROM web_links WHERE exp < NOW()")
+        await c.execute("INSERT INTO web_links (token_hash, user_id, exp) VALUES ($1,$2,NOW() + INTERVAL '10 minutes')",
+                        _th(t), uid)
+    return f"{WEBAPP_URL}/?t={t}"
 
 
-def pw_encrypt(pw: str) -> str:
-    import base64
-    raw = pw.encode()
-    nonce = secrets.token_bytes(12)
-    ct = bytes(a ^ b for a, b in zip(raw, _keystream(nonce, len(raw))))
-    mac = hmac.new(PW_KEY, b"mac" + nonce + ct, hashlib.sha256).digest()[:16]
-    return base64.urlsafe_b64encode(nonce + ct + mac).decode()
-
-
-def pw_decrypt(s: str) -> Optional[str]:
-    import base64
-    try:
-        b = base64.urlsafe_b64decode(s.encode())
-        nonce, ct, mac = b[:12], b[12:-16], b[-16:]
-        if not hmac.compare_digest(mac, hmac.new(PW_KEY, b"mac" + nonce + ct, hashlib.sha256).digest()[:16]):
-            return None
-        return bytes(a ^ c for a, c in zip(ct, _keystream(nonce, len(ct)))).decode()
-    except Exception:
+async def session_user(tok: str) -> Optional[int]:
+    if not tok or len(tok) > 100:
         return None
-
-
-def _check_creds(body: dict):
-    login = str(body.get("login", "")).strip()
-    pw = str(body.get("password", ""))
-    if not LOGIN_RE.fullmatch(login):
-        raise ApiError("bad_login")
-    if not (6 <= len(pw) <= 64):
-        raise ApiError("bad_password")
-    return login, pw
-
-
-async def set_login(uid: int, login: str, pw: str):
-    """Логин+пароль привязываются к СУЩЕСТВУЮЩЕМУ аккаунту (одна учётка Telegram = один аккаунт, новых не создаётся)."""
-    ph, pe = await asyncio.to_thread(_pw_hash, pw), pw_encrypt(pw)
+    h = _th(tok)
+    u = sess_cache.get(h)
+    if u is not None:
+        return u
     async with db_pool.acquire() as c:
-        async with c.transaction():
-            await c.execute("SELECT pg_advisory_xact_lock(7002)")
-            if await c.fetchval("SELECT 1 FROM logins WHERE user_id=$1", uid):
-                raise ApiError("has_login")
-            if await c.fetchval("SELECT 1 FROM logins WHERE login_lc=$1", login.lower()):
-                raise ApiError("exists")
-            await c.execute("INSERT INTO logins (user_id, login, login_lc, pw_hash, pw_enc) VALUES ($1,$2,$3,$4,$5)",
-                            uid, login, login.lower(), ph, pe)
-
-
-async def create_web_account(login: str, pw: str, iph: str):
-    """Регистрация вне Telegram: создаётся новый аккаунт (логин + пароль). Лимит с одного IP — ACC_PER_IP (0 = без лимита)."""
-    ph, pe = await asyncio.to_thread(_pw_hash, pw), pw_encrypt(pw)
-    async with db_pool.acquire() as c:
-        async with c.transaction():
-            await c.execute("SELECT pg_advisory_xact_lock(7001)")
-            if await c.fetchval("SELECT 1 FROM logins WHERE login_lc=$1", login.lower()):
-                raise ApiError("exists")
-            if ACC_PER_IP > 0 and (await c.fetchval("SELECT COUNT(*) FROM logins WHERE ip_hash=$1", iph)) >= ACC_PER_IP:
-                raise ApiError("limit")
-            uid = await _next_guest_uid(c)
-            await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0)",
-                            uid, START_BALANCE)
-            await c.execute("INSERT INTO logins (user_id, login, login_lc, pw_hash, pw_enc, ip_hash) "
-                            "VALUES ($1,$2,$3,$4,$5,$6)", uid, login, login.lower(), ph, pe, iph)
-    return uid
-
-
-async def login_account(login: str, pw: str):
-    async with db_pool.acquire() as c:
-        row = await c.fetchrow("SELECT user_id, pw_hash FROM logins WHERE login_lc=$1", login.lower())
-    ok = await asyncio.to_thread(_pw_check, pw, row["pw_hash"] if row else "0$0")
-    if not row or not ok:
-        raise ApiError("bad_credentials")
-    token = secrets.token_urlsafe(32)
-    async with db_pool.acquire() as c:
-        await c.execute("INSERT INTO login_sessions (token_hash, user_id) VALUES ($1,$2)", _tok_hash(token), row["user_id"])
-        await c.execute("DELETE FROM login_sessions WHERE user_id=$1 AND token_hash NOT IN "
-                        "(SELECT token_hash FROM login_sessions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 5)",
-                        row["user_id"])
-    return row["user_id"], token
-
-
-async def create_guest():
-    token = secrets.token_urlsafe(32)
-    async with db_pool.acquire() as c:
-        async with c.transaction():
-            await c.execute("SELECT pg_advisory_xact_lock(7001)")
-            uid = await _next_guest_uid(c)
-            await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0)",
-                            uid, START_BALANCE)
-            await c.execute("INSERT INTO guest_accounts (user_id, token_hash) VALUES ($1,$2)",
-                            uid, _tok_hash(token))
-    return uid, token
-
-
-guest_cache: dict = {}       # хэш токена -> ID гостя (чтобы не ходить в БД на каждый запрос)
-uname_cache: dict = {}       # ID -> (время, username)
-
-
-async def guest_user(token: str) -> Optional[int]:
-    h = _tok_hash(token)
-    uid = guest_cache.get(h)
-    if uid is not None:
-        return uid
-    async with db_pool.acquire() as c:
-        uid = await c.fetchval("SELECT user_id FROM guest_accounts WHERE token_hash=$1 UNION ALL "
-                               "SELECT user_id FROM login_sessions WHERE token_hash=$1 LIMIT 1", h)
-    if uid is not None:
-        if len(guest_cache) > 20000:
-            guest_cache.clear()
-        guest_cache[h] = uid
-    return uid
-
-
-async def cached_uname(uid: int) -> Optional[str]:
-    now = time.time()
-    c = uname_cache.get(uid)
-    if c and now - c[0] < 120:
-        return c[1]
-    async with db_pool.acquire() as cn:
-        u = await cn.fetchval("SELECT username FROM users WHERE user_id=$1", uid)
-    if len(uname_cache) > 20000:
-        uname_cache.clear()
-    uname_cache[uid] = (now, u)
+        u = await c.fetchval("SELECT user_id FROM dev_sessions WHERE token_hash=$1 AND created_at > NOW() - INTERVAL '30 days'", h)
+    if u is not None:
+        if len(sess_cache) > 20000:
+            sess_cache.clear()
+        sess_cache[h] = u
     return u
+
+
+async def api_new_device(request: web.Request):
+    """Аккаунт для устройства без Telegram: создаётся при первом заходе, без форм и паролей.
+    Секрет живёт только в этом браузере. Новые аккаунты ограничены по IP (ACC_PER_IP за 24 часа)."""
+    if not rate_ok(request, 10, 3600):
+        return web.json_response({"error": "rate"}, status=429)
+    iph = ip_hash(client_ip(request))
+    try:
+        async with db_pool.acquire() as c:
+            async with c.transaction():
+                await c.execute("SELECT pg_advisory_xact_lock(7003)")
+                if ACC_PER_IP > 0:
+                    n = await c.fetchval("SELECT COUNT(*) FROM acc_ip WHERE ip_hash=$1 AND created_at > NOW() - INTERVAL '24 hours'", iph)
+                    if n >= ACC_PER_IP:
+                        log.warning("Лимит новых аккаунтов (устройство): ip_hash=%s", iph[:8])
+                        return web.json_response({"error": "limit"}, status=403)
+                uid = -GUEST_OFFSET - int(await c.fetchval("SELECT nextval('guest_seq')"))
+                await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0)", uid, START_BALANCE)
+                await c.execute("INSERT INTO acc_ip (user_id, ip_hash) VALUES ($1,$2)", uid, iph)
+                tok = secrets.token_urlsafe(32)
+                await c.execute("INSERT INTO dev_sessions (token_hash, user_id) VALUES ($1,$2)", _th(tok), uid)
+    except Exception:
+        log.exception("new_device")
+        return web.json_response({"error": "server"}, status=500)
+    return web.json_response({"token": tok})
+
+
+async def api_claim(request: web.Request):
+    if not rate_ok(request, 20, 300):
+        return web.json_response({"error": "rate"}, status=429)
+    body = await read_json(request)
+    t = str(body.get("t", ""))
+    if not t or len(t) > 100:
+        return web.json_response({"error": "bad_request"}, status=400)
+    try:
+        async with db_pool.acquire() as c:
+            async with c.transaction():
+                uid = await c.fetchval("DELETE FROM web_links WHERE token_hash=$1 AND exp > NOW() RETURNING user_id", _th(t))
+                if uid is None:
+                    return web.json_response({"error": "link"}, status=400)
+                tok = secrets.token_urlsafe(32)
+                await c.execute("INSERT INTO dev_sessions (token_hash, user_id) VALUES ($1,$2)", _th(tok), uid)
+                await c.execute("DELETE FROM dev_sessions WHERE user_id=$1 AND token_hash NOT IN "
+                                "(SELECT token_hash FROM dev_sessions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 3)", uid)
+        sess_cache.clear()
+    except Exception:
+        log.exception("claim")
+        return web.json_response({"error": "server"}, status=500)
+    return web.json_response({"token": tok})
+
+
+async def account_gate(uid: int, request: web.Request) -> bool:
+    """True — аккаунт уже есть или его можно создать. False — слишком много новых аккаунтов с этого IP."""
+    if uid in known_uids:
+        return True
+    iph = ip_hash(client_ip(request))
+    async with db_pool.acquire() as c:
+        if await c.fetchval("SELECT 1 FROM users WHERE user_id=$1", uid):
+            known_uids.add(uid)
+            return True
+        if ACC_PER_IP > 0 and not is_admin(uid):
+            n = await c.fetchval("SELECT COUNT(*) FROM acc_ip WHERE ip_hash=$1 AND created_at > NOW() - INTERVAL '24 hours'", iph)
+            if n >= ACC_PER_IP:
+                log.warning("Лимит новых аккаунтов: ip_hash=%s uid=%s", iph[:8], uid)
+                return False
+        await c.execute("INSERT INTO acc_ip (user_id, ip_hash) VALUES ($1,$2) ON CONFLICT DO NOTHING", uid, iph)
+    if len(known_uids) > 50000:
+        known_uids.clear()
+    known_uids.add(uid)
+    return True
 
 
 # ======================= ПРОМОКОДЫ =======================
@@ -914,6 +873,19 @@ async def roll_wheel(uid: int, bet: int):
     return None if bal is None else (mult, payout, bal)
 
 
+async def roll_fish(uid: int, bet: int):
+    r, acc, idx = rng.randrange(10000), 0, 0
+    for i, (_, w) in enumerate(FISH):
+        acc += w
+        if r < acc:
+            idx = i
+            break
+    mult_pm = FISH[idx][0]
+    payout = bet * mult_pm // 1000
+    bal = await _settle(uid, bet, payout)
+    return None if bal is None else (idx, mult_pm / 1000, payout, bal)
+
+
 async def roll_upgrade(uid: int, chance_bp: int, bet: int):
     roll = rng.randrange(10000)          # 0..9999, победа если roll < chance_bp
     win = roll < chance_bp
@@ -972,7 +944,7 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     if WEBAPP_URL:
         # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
-        b.button(text="🌐 Открыть в браузере", url=WEBAPP_URL)
+        b.button(text="🌐 Открыть в браузере", callback_data="m:web")
         rows += [1, 1]
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
@@ -1069,7 +1041,7 @@ async def cmd_start(message: types.Message):
     if len(parts) == 2 and parts[1].startswith("p"):          # /start p<код> из кнопки «ID не тот?»
         raw = verify_pair(parts[1][1:])
         if raw:
-            if raw != uid and alias_cache.get(raw) in (None, uid):
+            if raw != uid and alias_cache.get(raw) in (None, uid) and uid not in alias_cache.values() and uid not in alias_cache and uid not in ADMIN_IDS:
                 await set_alias(raw, uid)
             await message.answer(f"✅ Готово! В мини-приложении теперь показывается твой настоящий ID: "
                                  f"<code>{uid}</code>.\nЗакрой игру и открой снова.")
@@ -1084,6 +1056,16 @@ async def cmd_start(message: types.Message):
     created = bool(info and info["age"] is not None and info["age"] < 120)
     await message.answer(ref_note + await home_text(uid, message.from_user.first_name, created),
                          reply_markup=main_menu_kb(uid))
+
+
+@router.message(Command("web"))
+async def cmd_web(message: types.Message):
+    if not WEBAPP_URL:
+        return
+    link = await make_web_link(message.from_user.id)
+    await message.answer("🌐 <b>Вход из браузера</b>\nСсылка одноразовая, действует 10 минут. "
+                         "Никому её не отправляй: по ней заходят в твой аккаунт.\n\n" + html.escape(link),
+                         disable_web_page_preview=True)
 
 
 @router.message(Command("id"))
@@ -1121,6 +1103,7 @@ USER_COMMANDS = [
     BotCommand(command="profile", description="👤 Мой профиль"),
     BotCommand(command="invite", description="🤝 Пригласить друга (+500)"),
     BotCommand(command="id", description="🆔 Мой ID"),
+    BotCommand(command="web", description="🌐 Вход из браузера"),
     BotCommand(command="help", description="📖 Список команд"),
 ]
 ADMIN_COMMANDS = USER_COMMANDS + [
@@ -1309,6 +1292,13 @@ async def show_screen(cb: types.CallbackQuery, text: str, kb: InlineKeyboardMark
 async def menu_callbacks(cb: types.CallbackQuery):
     uid, what = cb.from_user.id, cb.data[2:]
     if not cb.message:
+        await cb.answer()
+        return
+    if what == "web":
+        link = await make_web_link(uid)
+        await cb.message.answer("🌐 <b>Вход из браузера</b>\nСсылка одноразовая, действует 10 минут. "
+                                "Никому её не отправляй: по ней заходят в твой аккаунт.\n\n" + html.escape(link),
+                                disable_web_page_preview=True)
         await cb.answer()
         return
     if what == "home":
@@ -1562,36 +1552,35 @@ def validate_init_data(init_data: str) -> Optional[dict]:
 
 
 async def authenticate(request: web.Request):
-    """(id, username, подтверждён_Telegram). Личность игры = сессия (X-Token, выдаётся при входе по логину/паролю).
-    initData подтверждает, что это владелец Telegram-аккаунта (для регистрации и админки), но сам по себе в игру не пускает."""
-    init = request.headers.get("X-Init-Data", "")
-    tok = request.headers.get("X-Token", "")
-    tg_uid, tg_name = None, None
-    if init:
-        u = validate_init_data(init)
-        if u:
-            raw, tg_name = int(u["id"]), u.get("username")
-            real = verify_link(request.headers.get("X-Link", ""))
-            # Привязка ID из мини-аппа к настоящему ID по ссылке из бота (без перезаписи, 1:1, только тем же Telegram-аккаунтом)
-            if (real and real > 0 and real != raw and raw not in alias_cache
-                    and request.headers.get("X-Link-Tg", "") == str(raw)
-                    and real not in alias_cache.values()):
-                await set_alias(raw, real)
-            request["raw_id"] = raw
-            tg_uid = alias_cache.get(raw, raw)
-        elif not tok:
-            return None
-    if tok:
-        uid = await guest_user(tok)
+    """(id, username). Личность = ТОЛЬКО подписанные данные Telegram. Никаких токенов, паролей и сессий."""
+    u = validate_init_data(request.headers.get("X-Init-Data", ""))
+    if not u:
+        uid = await session_user(request.headers.get("X-Session", ""))
         if uid is None:
             return None
-        same = tg_uid == uid
-        request["via"] = "tg" if same else "session"
-        return uid, (tg_name if same else await cached_uname(uid)), same
-    if tg_uid is not None:
-        request["via"] = "init"             # Telegram подтверждён, но входа по паролю ещё не было
-        return tg_uid, tg_name, True
-    return None
+        request["sess"] = True
+        return uid, None
+    raw, name = int(u["id"]), u.get("username")
+    if raw <= 0:
+        return None
+    real = verify_link(request.headers.get("X-Link", ""))
+    # Привязка ID мини-аппа к ID, который видит бот. Только если Telegram-username из подписанных данных
+    # совпадает с username, под которым этого человека знает бот (ссылку нельзя «одолжить» другому человеку).
+    if (real and real > 0 and real != raw and raw not in alias_cache
+            and request.headers.get("X-Link-Tg", "") == str(raw)
+            and real not in alias_cache.values() and real not in ADMIN_IDS
+            and await username_matches(real, name)):
+        await set_alias(raw, real)
+    request["raw_id"] = raw
+    return alias_cache.get(raw, raw), name
+
+
+async def username_matches(real: int, name: Optional[str]) -> bool:
+    if not name:
+        return False
+    async with db_pool.acquire() as c:
+        u = await c.fetchval("SELECT username FROM bot_seen WHERE user_id=$1", real)
+    return bool(u) and u.lower() == name.lower()
 
 
 async def read_json(request: web.Request) -> dict:
@@ -1602,8 +1591,7 @@ async def read_json(request: web.Request) -> dict:
     return body if isinstance(body, dict) else {}
 
 
-def api_route(fn, admin: bool = False, mode: str = "game"):
-    """mode: game — только с сессией (вход по логину/паролю); init — достаточно подтверждённого Telegram (регистрация)."""
+def api_route(fn, admin: bool = False):
     async def wrapper(request: web.Request):
         try:
             if admin:
@@ -1617,24 +1605,24 @@ def api_route(fn, admin: bool = False, mode: str = "game"):
             auth = await authenticate(request)
             if not auth:
                 return web.json_response({"error": "auth"}, status=401)
-            uid, uname, _ = auth
-            via = request.get("via", "")
-            if not admin and mode == "game" and via not in ("session", "tg"):
-                return web.json_response({"error": "auth"}, status=401)     # нужен вход по логину и паролю
-            if (admin or mode == "init") and via not in ("init", "tg"):
-                return web.json_response({"error": "forbidden" if admin else "auth"}, status=403 if admin else 401)
+            uid, uname = auth
+            if admin and (request.get("sess") or not is_admin(uid)):
+                return web.json_response({"error": "forbidden"}, status=403)
+            if not await account_gate(uid, request):
+                return web.json_response({"error": "limit"}, status=403)
             mark_online(uid)
             body = await read_json(request)
             body["_raw"] = request.get("raw_id")
-            body["_via"] = via
+            body["_sess"] = bool(request.get("sess"))
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
-            if admin and not is_admin(uid):
-                return web.json_response({"error": "forbidden"}, status=403)
-            data = await fn(uid, body)
+            data = await asyncio.wait_for(fn(uid, body), 25)
         except ApiError as e:
             return web.json_response({"error": e.code}, status=400)
+        except asyncio.TimeoutError:
+            log.error("API timeout %s", request.path)
+            return web.json_response({"error": "server"}, status=504)
         except Exception:
             log.exception("API error")
             return web.json_response({"error": "server"}, status=500)
@@ -1660,64 +1648,6 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
     return True
 
 
-async def auth_guest(request: web.Request):
-    """Гости отключены: аккаунт один на Telegram, с других устройств — вход по логину и паролю."""
-    return web.json_response({"error": "login_required"}, status=403)
-
-
-async def auth_register(request: web.Request):
-    """Регистрация кнопкой: в Telegram — логин и пароль привязываются к твоему аккаунту (один Telegram = один аккаунт),
-    в браузере — создаётся новый аккаунт."""
-    if not rate_ok(request, 20, 3600):
-        return web.json_response({"error": "rate"}, status=429)
-    try:
-        login, pw = _check_creds(await read_json(request))
-        if request.headers.get("X-Init-Data"):
-            auth = await authenticate(request)
-            if not auth or request.get("via") not in ("init", "tg"):
-                return web.json_response({"error": "auth"}, status=401)
-            uid = auth[0]
-            await set_login(uid, login, pw)
-        else:
-            uid = await create_web_account(login, pw, ip_hash(client_ip(request)))
-        token = secrets.token_urlsafe(32)
-        async with db_pool.acquire() as c:
-            await c.execute("INSERT INTO login_sessions (token_hash, user_id) VALUES ($1,$2)", _tok_hash(token), uid)
-    except ApiError as e:
-        return web.json_response({"error": e.code}, status=400)
-    except Exception:
-        log.exception("register")
-        return web.json_response({"error": "server"}, status=500)
-    return web.json_response({"token": token, "login": login, "id": display_id(uid)})
-
-
-async def auth_login(request: web.Request):
-    if not rate_ok(request, 15, 300):
-        return web.json_response({"error": "rate"}, status=429)
-    try:
-        login, pw = _check_creds(await read_json(request))
-        uid, token = await login_account(login, pw)
-    except ApiError as e:
-        return web.json_response({"error": "bad_credentials" if e.code.startswith("bad_") else e.code}, status=400)
-    except Exception:
-        log.exception("login")
-        return web.json_response({"error": "server"}, status=500)
-    return web.json_response({"token": token, "id": display_id(uid), "login": login})
-
-
-async def auth_logout(request: web.Request):
-    tok = request.headers.get("X-Token", "")
-    if tok:
-        h = _tok_hash(tok)
-        guest_cache.pop(h, None)
-        try:
-            async with db_pool.acquire() as c:
-                await c.execute("DELETE FROM login_sessions WHERE token_hash=$1", h)
-        except Exception:
-            log.exception("logout")
-    return web.json_response({"ok": True})
-
-
 def public_config() -> dict:
     return {
         "min_bet": MIN_BET,
@@ -1726,6 +1656,7 @@ def public_config() -> dict:
         "mines_buff": MINES_BUFF,
         "upgrader": {"min_bp": UP_MIN_BP, "max_bp": UP_MAX_BP, "rtp": UP_RTP},
         "wheel": {"sectors": WHEEL_SECTORS},
+        "fish": [m / 1000 for m, _ in FISH],
         "games": {k: {"title": g["title"], "chance": g["chance"], "mult": g["mult_pm"] / 1000}
                   for k, g in INSTANT.items()},
     }
@@ -1749,34 +1680,24 @@ async def api_me(uid: int, body: dict):
     info, g, total, refs = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count(),
                                                 ref_count(uid))
     raw = body.get("_raw")
-    async with db_pool.acquire() as c:
-        my_login = await c.fetchval("SELECT login FROM logins WHERE user_id=$1", uid)
     pair = None
-    if raw and bot_username and raw not in alias_cache and not (body.get("_via") == "guest" and uid > 0):
+    if raw and bot_username and raw not in alias_cache:
         pair = f"https://t.me/{bot_username}?start=p{make_pair(raw)}"
     return {
         "pair": pair,
-        "via": body.get("_via", ""),
-        "login": my_login,
         "raw_id": raw,
         "ref": {"link": ref_link(uid), "count": refs, "bonus": REF_BONUS} if ref_link(uid) else None,
-        "user": {"id": uid, "display_id": display_id(uid), "kind": "tg" if uid > 0 else "guest",
-                 "username": info["username"],
+        "user": {"id": uid, "display_id": display_id(uid),                  "username": info["username"],
                  "balance": info["balance"], "spent": info["spent"],
                  "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None},
         "config": public_config(),
         "mines": mines_view(g) if g else None,
         "daily": daily_view(info),
-        "is_admin": is_admin(uid) and body.get("_via") == "tg",
+        "is_admin": is_admin(uid) and not body.get("_sess"),
+        "guest": uid < 0,
         "online": online_count(),
         "total": total,
     }
-
-
-async def api_auth_state(uid: int, body: dict):
-    async with db_pool.acquire() as c:
-        reg = bool(await c.fetchval("SELECT 1 FROM logins WHERE user_id=$1", uid))
-    return {"registered": reg}
 
 
 async def api_ping(uid: int, body: dict):
@@ -1813,6 +1734,15 @@ async def api_wheel(uid: int, body: dict):
         raise ApiError("funds")
     mult, payout, bal = res
     return {"mult": mult, "bet": bet, "payout": payout, "balance": bal}
+
+
+async def api_fish(uid: int, body: dict):
+    bet = read_bet(body)
+    res = await roll_fish(uid, bet)
+    if res is None:
+        raise ApiError("funds")
+    idx, mult, payout, bal = res
+    return {"fish": idx, "mult": mult, "bet": bet, "payout": payout, "balance": bal}
 
 
 async def api_upgrade(uid: int, body: dict):
@@ -1913,7 +1843,7 @@ def profile_dict(t: int, info) -> dict:
             "registered": info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else None,
             "banned": bool(info["is_banned"]),
             "until": info["ban_until"].strftime("%d.%m %H:%M") if info["ban_until"] else None,
-            "kind": "tg" if t > 0 else "web", "admin": is_admin(t)}
+            "admin": is_admin(t)}
 
 
 async def adm_stats(uid: int, body: dict):
@@ -2094,19 +2024,6 @@ async def adm_users(uid: int, body: dict):
                        "balance": r["balance"]} for r in rows]}
 
 
-async def adm_logins(uid: int, body: dict):
-    q = str(body.get("q", "")).strip().lower()[:40]
-    async with db_pool.acquire() as c:
-        rows = await c.fetch(
-            "SELECT l.user_id, l.login, l.pw_enc, l.created_at, u.balance FROM logins l "
-            "LEFT JOIN users u ON u.user_id = l.user_id "
-            "WHERE $1 = '' OR l.login_lc LIKE '%' || $1 || '%' ORDER BY l.created_at DESC LIMIT 300", q)
-    await log_admin(uid, "VIEW_LOGINS", None, q)
-    return {"accounts": [{"id": r["user_id"], "display_id": display_id(r["user_id"]), "login": r["login"],
-                          "password": pw_decrypt(r["pw_enc"]) or "—", "balance": r["balance"] or 0,
-                          "created": r["created_at"].strftime("%d.%m.%y %H:%M")} for r in rows]}
-
-
 async def adm_logs(uid: int, body: dict):
     async with db_pool.acquire() as c:
         rows = await c.fetch("SELECT ts, admin_id, action, target, detail FROM admin_log ORDER BY id DESC LIMIT 25")
@@ -2152,13 +2069,10 @@ def build_web_app() -> web.Application:
     app.router.add_get("/", _page(INDEX_FILE))
     app.router.add_get("/admin", _page(ADMIN_FILE))
     app.router.add_get("/healthcheck", healthcheck)
-    app.router.add_post("/api/auth/guest", auth_guest)
-    app.router.add_post("/api/auth/login", auth_login)
-    app.router.add_post("/api/auth/state", api_route(api_auth_state, mode="init"))
-    app.router.add_post("/api/auth/register", auth_register)
-    app.router.add_post("/api/auth/logout", auth_logout)
+    app.router.add_post("/api/session/claim", api_claim)
+    app.router.add_post("/api/session/new", api_new_device)
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
-                     ("upgrade", api_upgrade), ("wheel", api_wheel), ("mines/state", api_mines_state),
+                     ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
                      ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
         app.router.add_post(f"/api/{name}", api_route(fn))
@@ -2167,7 +2081,7 @@ def build_web_app() -> web.Application:
                      ("unban", adm_unban), ("broadcast", adm_broadcast),
                      ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
                      ("promo_delete", adm_promo_delete), ("wipe", adm_wipe), ("setbal", adm_setbal),
-                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs), ("logins", adm_logins)):
+                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs)):
         app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
@@ -2199,7 +2113,8 @@ async def main():
     log.info("Подключение к БД...")
     await init_db()
     log.info("Бот запущен!")
-    log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
+    if not os.environ.get("ADMIN_KEY"):
+        log.info("ADMIN_KEY не задан, временный ключ: %s (задай ADMIN_KEY на Render)", ADMIN_KEY)
     spawn(keepalive())
     spawn(setup_commands())
     try:
