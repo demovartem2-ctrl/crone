@@ -92,6 +92,11 @@ INSTANT = {
     "dice": dict(title="🎲 Кости", chance=0.30, mult_pm=3100),
 }
 
+# Рыбалка: (множитель в промилле, вес из 10000). Возврат игроку ≈ 96%
+FISH = [(0, 3000), (0, 1500), (500, 2000), (1200, 1800), (1500, 900),
+        (2500, 450), (5000, 200), (10000, 100), (25000, 40), (100000, 10)]
+assert sum(w for _, w in FISH) == 10000
+
 # Апгрейдер: шанс в сотых долях процента (1 = 0.01%, 7500 = 75%), RTP 97%
 UP_MIN_BP, UP_MAX_BP, UP_RTP = 1, 7500, 9700
 
@@ -325,8 +330,10 @@ async def init_db():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=2, max_size=10, ssl=ctx,
-                                        statement_cache_size=0)
+    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx,
+                                        statement_cache_size=0,
+                                        timeout=20, command_timeout=20,
+                                        max_inactive_connection_lifetime=40)   # бесплатная БД рвёт «спящие» соединения — не ждём их
     async with db_pool.acquire() as c:
         if SCHEMA_FILE.exists():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
@@ -669,6 +676,20 @@ async def roll_instant(uid: int, key: str, bet: int):
     payout = bet * g["mult_pm"] // 1000 if win else 0
     bal = await _settle(uid, bet, payout)
     return None if bal is None else (win, payout, bal)
+
+
+async def roll_fish(uid: int, bet: int):
+    r = rng.randrange(10000)
+    acc = 0
+    idx = len(FISH) - 1
+    for i, (_, w) in enumerate(FISH):
+        acc += w
+        if r < acc:
+            idx = i
+            break
+    payout = bet * FISH[idx][0] // 1000
+    bal = await _settle(uid, bet, payout)
+    return None if bal is None else (idx, payout, bal)
 
 
 async def roll_upgrade(uid: int, chance_bp: int, bet: int):
@@ -1295,7 +1316,10 @@ def api_route(fn, admin: bool = False):
                 return web.json_response({"error": "banned"}, status=403)
             if admin and not is_admin(uid):
                 return web.json_response({"error": "forbidden"}, status=403)
-            data = await fn(uid, body)
+            data = await asyncio.wait_for(fn(uid, body), 25)
+        except asyncio.TimeoutError:
+            log.error("API timeout: %s", request.path)
+            return web.json_response({"error": "server"}, status=504)
         except ApiError as e:
             return web.json_response({"error": e.code}, status=400)
         except Exception:
@@ -1342,6 +1366,7 @@ def public_config() -> dict:
         "mines_levels": list(MINES_LEVELS),
         "mines_buff": MINES_BUFF,
         "upgrader": {"min_bp": UP_MIN_BP, "max_bp": UP_MAX_BP, "rtp": UP_RTP},
+        "fish": [{"mult": m / 1000, "p": w / 100} for m, w in FISH],
         "games": {k: {"title": g["title"], "chance": g["chance"], "mult": g["mult_pm"] / 1000}
                   for k, g in INSTANT.items()},
     }
@@ -1407,6 +1432,15 @@ async def api_instant(uid: int, body: dict):
         raise ApiError("funds")
     win, payout, bal = roll
     return {"win": win, "bet": bet, "payout": payout, "balance": bal}
+
+
+async def api_fish(uid: int, body: dict):
+    bet = read_bet(body)
+    res = await roll_fish(uid, bet)
+    if res is None:
+        raise ApiError("funds")
+    idx, payout, bal = res
+    return {"fish": idx, "win": payout > bet, "bet": bet, "payout": payout, "balance": bal}
 
 
 async def api_upgrade(uid: int, body: dict):
@@ -1726,7 +1760,7 @@ def build_web_app() -> web.Application:
     app.router.add_get("/healthcheck", healthcheck)
     app.router.add_post("/api/auth/guest", auth_guest)
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
-                     ("upgrade", api_upgrade), ("mines/state", api_mines_state),
+                     ("upgrade", api_upgrade), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
                      ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
         app.router.add_post(f"/api/{name}", api_route(fn))
@@ -1767,7 +1801,10 @@ async def main():
     log.info("Подключение к БД...")
     await init_db()
     log.info("Бот запущен!")
-    log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
+    if os.environ.get("ADMIN_KEY"):
+        log.info("Ключ входа в админку (/admin) задан переменной ADMIN_KEY")
+    else:
+        log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
     spawn(keepalive())
     spawn(setup_commands())
     try:
