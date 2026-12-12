@@ -526,7 +526,12 @@ header{padding-top:max(14px,env(safe-area-inset-top))}
 const tg = window.Telegram && Telegram.WebApp;
 const qsInit = () => { try { return new URLSearchParams(location.search).get('tgWebAppData') || new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || ''; } catch (e) { return ''; } };
 const INIT = (tg && tg.initData) || qsInit();
-if (INIT) { try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setBackgroundColor('#0b0d12'); } catch (e) {} }
+const tgCall = (n, ...a) => { try { if (tg && tg[n]) tg[n](...a); } catch (e) {} };
+tgCall('ready'); tgCall('expand'); tgCall('setHeaderColor', '#0b0d12'); tgCall('setBackgroundColor', '#0b0d12');
+try { if (window.Telegram && Telegram.WebView) Telegram.WebView.postEvent('web_app_ready'); } catch (e) {}
+try { if (window.TelegramWebviewProxy) TelegramWebviewProxy.postEvent('web_app_ready', '{}'); } catch (e) {}
+document.addEventListener('DOMContentLoaded', () => { tgCall('ready'); });
+window.addEventListener('load', () => { tgCall('ready'); });
 const CFG_DEF = {theme: 'violet', glow: 70, blur: 14, anim: true, sound: true};
 let CFG = {...CFG_DEF};
 try { Object.assign(CFG, JSON.parse(localStorage.getItem('cfg') || '{}')); } catch (e) {}
@@ -1356,12 +1361,4 @@ function boardHtml(opened, fin) {
 function renderMinesPlay() {
   const g = S.mines, safe = 25 - g.diff;
   setView(`
-    <div class="top"><h2>💣 Мины · ${g.diff}</h2></div>
-    <div class="info">
-      <div><b>${fmt(g.bet)}</b><span>ставка</span></div>
-      <div><b id="mMult"></b><span>множитель</span></div>
-      <div><b id="mPay"></b><span>забрать</span></div>
-    </div>
-    <div class="prog"><span>💎 найдено <b id="mFound">0</b> из ${safe}</span><span>💣 мин: <b>${g.diff}</b></span></div>
-    <div class="meter"><i id="mProg" style="width:0"></i></div>
-    ${boardHtml(g
+    <div class="top"><h2>💣 Мины · ${
