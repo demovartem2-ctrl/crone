@@ -92,10 +92,9 @@ INSTANT = {
     "dice": dict(title="🎲 Кости", chance=0.30, mult_pm=3100),
 }
 
-# Рыбалка: (множитель в промилле, вес из 10000). Возврат игроку ≈ 96%
-FISH = [(0, 3000), (0, 1500), (500, 2000), (1200, 1800), (1500, 900),
-        (2500, 450), (5000, 200), (10000, 100), (25000, 40), (100000, 10)]
-assert sum(w for _, w in FISH) == 10000
+# Колесо фортуны: (икс, вес из 1000). Возврат игроку 97.5%. Сектора на колесе — только для красоты.
+WHEEL = [(0.0, 355), (0.5, 220), (1.5, 240), (2.0, 115), (3.0, 50), (5.0, 15), (10.0, 5)]
+WHEEL_SECTORS = [0.0, 1.5, 0.5, 2.0, 0.0, 1.5, 0.5, 3.0, 0.0, 2.0, 5.0, 10.0]
 
 # Апгрейдер: шанс в сотых долях процента (1 = 0.01%, 7500 = 75%), RTP 97%
 UP_MIN_BP, UP_MAX_BP, UP_RTP = 1, 7500, 9700
@@ -226,8 +225,9 @@ def verify_pair(code: str) -> Optional[int]:
     return None
 
 
-def app_url(uid: int, path: str = "") -> str:
-    return f"{WEBAPP_URL}{path}?v={make_link(uid)}"
+def app_url(uid: int, path: str = "", game: str = "") -> str:
+    u = f"{WEBAPP_URL}{path}?v={make_link(uid)}"
+    return u + (f"&g={game}" if game else "")
 
 
 async def load_aliases():
@@ -330,10 +330,8 @@ async def init_db():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx,
-                                        statement_cache_size=0,
-                                        timeout=20, command_timeout=20,
-                                        max_inactive_connection_lifetime=40)   # бесплатная БД рвёт «спящие» соединения — не ждём их
+    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=2, max_size=10, ssl=ctx,
+                                        statement_cache_size=0)
     async with db_pool.acquire() as c:
         if SCHEMA_FILE.exists():
             await c.execute(SCHEMA_FILE.read_text("utf-8"))
@@ -678,18 +676,16 @@ async def roll_instant(uid: int, key: str, bet: int):
     return None if bal is None else (win, payout, bal)
 
 
-async def roll_fish(uid: int, bet: int):
-    r = rng.randrange(10000)
-    acc = 0
-    idx = len(FISH) - 1
-    for i, (_, w) in enumerate(FISH):
+async def roll_wheel(uid: int, bet: int):
+    r, acc, mult = rng.randrange(1000), 0, 0.0
+    for m, w in WHEEL:
         acc += w
         if r < acc:
-            idx = i
+            mult = m
             break
-    payout = bet * FISH[idx][0] // 1000
+    payout = int(bet * mult + 1e-9)
     bal = await _settle(uid, bet, payout)
-    return None if bal is None else (idx, payout, bal)
+    return None if bal is None else (mult, payout, bal)
 
 
 async def roll_upgrade(uid: int, chance_bp: int, bet: int):
@@ -750,8 +746,9 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     if WEBAPP_URL:
         # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
+        b.button(text="🎡 Колесо фортуны · НОВИНКА", web_app=WebAppInfo(url=app_url(uid, "/", "wheel")))
         b.button(text="🌐 Открыть в браузере", url=WEBAPP_URL)
-        rows += [1, 1]
+        rows += [1, 1, 1]
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
@@ -759,8 +756,9 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text="🏆 Топ", callback_data="m:top")
     b.button(text="👤 Профиль", callback_data="m:profile")
     rows.append(3)
+    b.button(text="📖 Команды", callback_data="m:help")
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
-    rows.append(1)
+    rows.append(2)
     b.adjust(*rows)
     return b.as_markup()
 
@@ -814,6 +812,29 @@ async def menu_text(uid: int) -> str:
             f"Все игры — в мини-приложении 👇")
 
 
+def bar(v: int, n: int = 7) -> str:
+    v = max(0, min(v, n))
+    return "▰" * v + "▱" * (n - v)
+
+
+async def home_text(uid: int, name: str, created: bool = False) -> str:
+    info = await get_user_info(uid)
+    bal = info["balance"] if info else 0
+    left = daily_view(info)["left"] if info else 0
+    bonus = "готов ✅" if left == 0 else f"через {fmt_left(left)}"
+    total = await get_total_users_count()
+    head = "✅ <b>Аккаунт создан!</b>\n\n" if created else ""
+    return (f"{head}👋 Привет, <b>{esc(name)}</b>!\n"
+            f"🆔 Твой ID: <code>{display_id(uid)}</code>\n"
+            "━━━━━━━━━━━━━━━\n"
+            f"🔮 <b>КРОНЫ</b> · игровой клуб\n\n"
+            f"🪙 Баланс   <b>{fmt(bal)}</b>\n"
+            f"🎁 Бонус    <b>{bonus}</b>\n"
+            f"🟢 Онлайн   <b>{online_count()}</b>   👥 Игроков <b>{fmt(total)}</b>\n"
+            "━━━━━━━━━━━━━━━\n"
+            "Выбирай, во что сыграем 👇")
+
+
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
@@ -827,11 +848,9 @@ async def cmd_start(message: types.Message):
                                  f"<code>{uid}</code>.\nЗакрой игру и открой снова.")
             return
     info = await get_user_info(uid)
-    head = f"👋 Привет, {esc(message.from_user.first_name)}!\n\n"
-    if info and info["age"] is not None and info["age"] < 120:
-        head += f"✅ <b>Аккаунт создан!</b>\n"
-    head += f"🆔 Твой ID: <code>{uid}</code>\n\n"
-    await message.answer(head + await menu_text(uid), reply_markup=main_menu_kb(uid))
+    created = bool(info and info["age"] is not None and info["age"] < 120)
+    await message.answer(await home_text(uid, message.from_user.first_name, created),
+                         reply_markup=main_menu_kb(uid))
 
 
 @router.message(Command("id"))
@@ -926,8 +945,11 @@ async def daily_text(uid: int) -> str:
         return f"⏳ Следующий бонус через <b>{fmt_left(a)}</b>"
     if status != "ok":
         return "❌ Не удалось получить бонус, нажми /start"
-    return (f"🎁 Бонус получен: <b>+{fmt(a)}</b> 🪙\n🔥 Серия: <b>{streak}</b>\n"
-            f"🪙 Баланс: <b>{fmt(bal)}</b>")
+    return (f"🎁 <b>Бонус получен!</b>\n━━━━━━━━━━━━━━━\n"
+            f"➕ <b>+{fmt(a)}</b> 🪙\n"
+            f"🔥 Серия: <b>{streak}</b>  {bar(streak)}\n"
+            f"🪙 Баланс: <b>{fmt(bal)}</b>\n━━━━━━━━━━━━━━━\n"
+            f"Завтра: <b>+{fmt(daily_reward(streak + 1))}</b> 🪙")
 
 
 async def top_text(uid: int) -> str:
@@ -939,7 +961,7 @@ async def top_text(uid: int) -> str:
         mark = MEDALS[i] if i < 3 else f"{i + 1}."
         name = f"@{esc(r['username'])}" if r["username"] else f"ID {display_id(r['user_id'])}"
         lines.append(f"{mark} {name} — <b>{fmt(r['balance'])}</b>" + (" 👈" if r["user_id"] == uid else ""))
-    return "🏆 <b>Таблица лидеров</b>\n\n" + "\n".join(lines)
+    return "🏆 <b>Таблица лидеров</b>\n━━━━━━━━━━━━━━━\n" + "\n".join(lines)
 
 
 async def profile_text(uid: int) -> str:
@@ -949,9 +971,12 @@ async def profile_text(uid: int) -> str:
     d = daily_view(info)
     reg = info["registered_at"].strftime("%d.%m.%Y") if info["registered_at"] else "—"
     bonus = "готов — /daily" if d["left"] == 0 else f"через {fmt_left(d['left'])}"
-    return (f"👤 <b>Профиль</b>\n\n🆔 ID: <code>{display_id(uid)}</code>\n"
+    return (f"👤 <b>Профиль</b>\n━━━━━━━━━━━━━━━\n"
+            f"🆔 ID: <code>{display_id(uid)}</code>\n"
             f"🪙 Баланс: <b>{fmt(info['balance'])}</b>\n🎲 Поставлено: <b>{fmt(info['spent'])}</b>\n"
-            f"📅 С нами с: {reg}\n🎁 Бонус: {bonus}")
+            f"📅 С нами с: {reg}\n"
+            f"🔥 Серия: <b>{d['streak']}</b>  {bar(d['streak'])}\n"
+            f"🎁 Бонус: {bonus}")
 
 
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
@@ -1005,13 +1030,51 @@ async def cmd_promo(message: types.Message, command: CommandObject):
     }.get(status, "❌ Ошибка"))
 
 
+def screen_kb(uid: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows = []
+    if WEBAPP_URL:
+        b.button(text="🚀 Играть", web_app=WebAppInfo(url=app_url(uid, "/")))
+        rows.append(1)
+    b.button(text="‹ В меню", callback_data="m:home")
+    rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+async def show_screen(cb: types.CallbackQuery, text: str, kb: InlineKeyboardMarkup):
+    """Меняем то же сообщение вместо нового: меню остаётся чистым и «живым»."""
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except TelegramBadRequest as e:
+        if "not modified" in str(e).lower():
+            return
+        await cb.message.answer(text, reply_markup=kb)
+    except Exception:
+        await cb.message.answer(text, reply_markup=kb)
+
+
 @router.callback_query(F.data.startswith("m:"))
 async def menu_callbacks(cb: types.CallbackQuery):
     uid, what = cb.from_user.id, cb.data[2:]
-    text = {"daily": daily_text, "top": top_text, "profile": profile_text}.get(what)
+    if not cb.message:
+        await cb.answer()
+        return
+    if what == "home":
+        text, kb = await home_text(uid, cb.from_user.first_name), main_menu_kb(uid)
+    elif what == "daily":
+        text, kb = await daily_text(uid), screen_kb(uid)
+    elif what == "top":
+        text, kb = await top_text(uid), screen_kb(uid)
+    elif what == "profile":
+        text, kb = await profile_text(uid), screen_kb(uid)
+    elif what == "help":
+        text, kb = USER_HELP + (ADMIN_HELP if is_admin(uid) else ""), screen_kb(uid)
+    else:
+        await cb.answer()
+        return
     await cb.answer()
-    if text and cb.message:
-        await cb.message.answer(await text(uid))
+    await show_screen(cb, text, kb)
 
 
 # ---------- админ-команды ----------
@@ -1316,10 +1379,7 @@ def api_route(fn, admin: bool = False):
                 return web.json_response({"error": "banned"}, status=403)
             if admin and not is_admin(uid):
                 return web.json_response({"error": "forbidden"}, status=403)
-            data = await asyncio.wait_for(fn(uid, body), 25)
-        except asyncio.TimeoutError:
-            log.error("API timeout: %s", request.path)
-            return web.json_response({"error": "server"}, status=504)
+            data = await fn(uid, body)
         except ApiError as e:
             return web.json_response({"error": e.code}, status=400)
         except Exception:
@@ -1366,7 +1426,7 @@ def public_config() -> dict:
         "mines_levels": list(MINES_LEVELS),
         "mines_buff": MINES_BUFF,
         "upgrader": {"min_bp": UP_MIN_BP, "max_bp": UP_MAX_BP, "rtp": UP_RTP},
-        "fish": [{"mult": m / 1000, "p": w / 100} for m, w in FISH],
+        "wheel": {"sectors": WHEEL_SECTORS},
         "games": {k: {"title": g["title"], "chance": g["chance"], "mult": g["mult_pm"] / 1000}
                   for k, g in INSTANT.items()},
     }
@@ -1434,13 +1494,13 @@ async def api_instant(uid: int, body: dict):
     return {"win": win, "bet": bet, "payout": payout, "balance": bal}
 
 
-async def api_fish(uid: int, body: dict):
+async def api_wheel(uid: int, body: dict):
     bet = read_bet(body)
-    res = await roll_fish(uid, bet)
+    res = await roll_wheel(uid, bet)
     if res is None:
         raise ApiError("funds")
-    idx, payout, bal = res
-    return {"fish": idx, "win": payout > bet, "bet": bet, "payout": payout, "balance": bal}
+    mult, payout, bal = res
+    return {"mult": mult, "bet": bet, "payout": payout, "balance": bal}
 
 
 async def api_upgrade(uid: int, body: dict):
@@ -1760,7 +1820,7 @@ def build_web_app() -> web.Application:
     app.router.add_get("/healthcheck", healthcheck)
     app.router.add_post("/api/auth/guest", auth_guest)
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
-                     ("upgrade", api_upgrade), ("fish", api_fish), ("mines/state", api_mines_state),
+                     ("upgrade", api_upgrade), ("wheel", api_wheel), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
                      ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
         app.router.add_post(f"/api/{name}", api_route(fn))
@@ -1801,10 +1861,7 @@ async def main():
     log.info("Подключение к БД...")
     await init_db()
     log.info("Бот запущен!")
-    if os.environ.get("ADMIN_KEY"):
-        log.info("Ключ входа в админку (/admin) задан переменной ADMIN_KEY")
-    else:
-        log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
+    log.info("Ключ входа в админку из браузера (страница /admin): %s", ADMIN_KEY)
     spawn(keepalive())
     spawn(setup_commands())
     try:
