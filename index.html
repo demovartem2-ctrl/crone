@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Кроны</title>
+<title>CRON</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-/* ============ КРОНЫ · дизайн-система ============ */
+/* ============ CRON · дизайн-система ============ */
 :root{
   --bg:#07080f;--text:#f5f7ff;--muted:#8d96ad;--ok:#34d399;--bad:#ff5a73;--gold:#ffc857;--r:22px;
   --glow:.7;--blur:14px;
@@ -284,7 +284,7 @@ html[data-anim="off"] *,html[data-anim="off"] *::before,html[data-anim="off"] *:
   <header>
     <div class="who">
       <div class="av" id="av">🪙</div>
-      <div class="t"><b id="hname">Кроны</b><div class="onl" id="honl"><i class="dot"></i><span>…</span></div></div>
+      <div class="t"><b id="hname">CRON</b><div class="onl" id="honl"><i class="dot"></i><span>…</span></div></div>
     </div>
     <div class="bal" id="bal">0</div>
   </header>
@@ -300,7 +300,15 @@ html[data-anim="off"] *,html[data-anim="off"] *::before,html[data-anim="off"] *:
 
 <script>
 const tg = window.Telegram && Telegram.WebApp;
-const INIT = (tg && tg.initData) || '';
+// initData берём из SDK, а если скрипт telegram.org не загрузился (блокировка, медленная сеть) — из адреса (#tgWebAppData)
+function readInit() {
+  let v = (tg && tg.initData) || '';
+  if (!v) { try { v = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || ''; } catch (e) {} }
+  try { if (v) sessionStorage.setItem('tginit', v); else v = sessionStorage.getItem('tginit') || ''; } catch (e) {}
+  return v;
+}
+const INIT = readInit();
+const IN_TG = /tgWebApp(Data|Version|Platform)=/.test(location.hash) || !!(tg && tg.platform && tg.platform !== 'unknown');
 if (INIT) { try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b0d12'); tg.setBackgroundColor('#0b0d12'); } catch (e) {} }
 const CFG_DEF = {theme: 'violet', glow: 70, blur: 14, anim: true};
 let CFG = {...CFG_DEF};
@@ -319,6 +327,7 @@ const THEMES = {violet: ['#6d7cff', '#a45cff', 'Фиолет'], ocean: ['#2bb6ff
 const $ = s => document.querySelector(s);
 const fmt = n => Number(n).toLocaleString('ru-RU').replace(/\u00a0/g, ' ');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const kr = n => { n = Math.abs(Math.round(n)); const a = n % 10, b = n % 100; return fmt(n) + ' ' + (a === 1 && b !== 11 ? 'крона' : (a >= 2 && a <= 4 && !(b >= 12 && b <= 14)) ? 'кроны' : 'крон'); };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const rnd = n => (Math.random() * n) | 0;
 const hapNote = t => { try { tg.HapticFeedback.notificationOccurred(t); } catch (e) {} };
@@ -533,7 +542,7 @@ function dailyHtml() {
     return `<div class="card daily"><div><b>🎁 Ежедневный бонус</b><small>Следующий через ${fmtLeft(d.left)} · серия ${d.streak} 🔥</small></div>
       <button class="btn" disabled>Ждём</button></div>`;
   }
-  return `<div class="card daily"><div><b>🎁 Ежедневный бонус</b><small>+${fmt(d.reward)} 🪙${d.streak ? ` · серия ${d.streak} 🔥` : ''}</small></div>
+  return `<div class="card daily"><div><b>🎁 Ежедневный бонус</b><small>+${kr(d.reward)}${d.streak ? ` · серия ${d.streak} 🔥` : ''}</small></div>
     <button class="btn gold" data-act="daily">Забрать</button></div>`;
 }
 
@@ -561,7 +570,7 @@ function renderGames() {
   setView(`
     <div class="hero">
       <i class="fc" style="--x:8%;--d:0s">🪙</i><i class="fc" style="--x:28%;--d:2.2s">✨</i><i class="fc" style="--x:52%;--d:4.1s">🪙</i><i class="fc" style="--x:74%;--d:1.3s">✨</i><i class="fc" style="--x:90%;--d:5.2s">🪙</i>
-      <small>ТВОЙ БАЛАНС</small>
+      <small>ТВОИ КРОНЫ</small>
       <div class="num"><span id="heroBal">${fmt(S.me.user.balance)}</span> <i>🪙</i></div>
       <div class="meta">
         <span class="pill"><i class="dot"></i> ${fmt(S.online)} онлайн</span>
@@ -586,7 +595,7 @@ async function claimDaily() {
   S.daily = {left: d.left, streak: d.streak, reward: d.next};
   setBalance(d.balance);
   hapNote('success'); confetti();
-  toast(`🎁 +${fmt(d.reward)} 🪙 · серия ${d.streak}`);
+  toast(`🎁 +${kr(d.reward)} · серия ${d.streak}`);
   renderGames();
 }
 
@@ -1072,7 +1081,7 @@ async function renderTop() {
 function refHtml() {
   const r = S.me.ref;
   if (!r) return '';
-  return `<div class="card"><label>🤝 Пригласи друзей: вы оба получите +${fmt(r.bonus)} 🪙</label>
+  return `<div class="card"><label>🤝 Пригласи друзей: вы оба получите +${kr(r.bonus)}</label>
     <div class="info" style="margin-bottom:12px"><div><b>${fmt(r.count)}</b><span>приглашено</span></div><div><b>${fmt(r.count * r.bonus)}</b><span>заработано 🪙</span></div></div>
     <div class="row2"><button class="btn primary" data-act="refshare">📤 Поделиться</button><button class="btn" data-act="refcopy">📋 Ссылка</button></div></div>`;
 }
@@ -1102,6 +1111,7 @@ function renderProfile() {
       <div><small>${u.kind === 'guest' ? 'Твой ID · аккаунт этого браузера' : 'Твой ID'}</small><b>${esc(u.display_id)}</b></div>
       <button class="btn" data-act="copyid">Копировать</button>
     </div>
+    <div class="card" style="font-size:12.5px;color:var(--muted);line-height:1.6;margin-bottom:12px">Вход: <b style="color:var(--text)">${{tg: 'через Telegram', link: 'по ссылке из бота', guest: 'гость этого браузера'}[S.me.via] || '—'}</b>${S.me.raw_id && String(S.me.raw_id) !== String(u.id) ? ` · Telegram присылает ID ${esc(S.me.raw_id)}` : ''}</div>
     ${S.me.pair ? `<button class="btn" data-act="pair" style="margin-bottom:12px">${u.kind === 'guest' ? '🔗 Привязать к моему Telegram' : '🔧 ID не тот? Исправить'}</button>` : ''}
     <div class="stats">
       <div class="stat"><span>Баланс</span><b>${fmt(u.balance)} 🪙</b></div>
@@ -1126,7 +1136,7 @@ async function usePromo() {
   if (d.status !== 'ok') { hapNote('error'); return toast(msg[d.status] || 'Ошибка'); }
   setBalance(d.balance);
   hapNote('success'); confetti();
-  toast(`🎉 Промокод активирован: +${fmt(d.reward)} 🪙`);
+  toast(`🎉 Промокод активирован: +${kr(d.reward)}`);
   renderProfile();
 }
 
@@ -1199,7 +1209,7 @@ document.addEventListener('click', e => {
       try { tg.openTelegramLink(S.me.pair); } catch (_) { window.open(S.me.pair, '_blank'); }
       break;
     case 'refshare': {
-      const u = 'https://t.me/share/url?url=' + encodeURIComponent(S.me.ref.link) + '&text=' + encodeURIComponent('Заходи в Кроны: играй и забирай бонус +' + S.me.ref.bonus + ' 🪙');
+      const u = 'https://t.me/share/url?url=' + encodeURIComponent(S.me.ref.link) + '&text=' + encodeURIComponent('Заходи в CRON ⚡ Играй и забирай бонус +' + kr(S.me.ref.bonus));
       try { tg.openTelegramLink(u); } catch (_) { window.open(u, '_blank'); }
       break;
     }
@@ -1251,13 +1261,17 @@ async function boot() {
 
 (async function init() {
   try {
+    if (IN_TG && !INIT && !HASL) {       // внутри Telegram без initData: НЕ создаём случайного гостя
+      $('#main').innerHTML = `<div class="hello">Не удалось получить данные Telegram.<br>Закрой приложение и открой снова из чата с ботом.<br><br><button class="btn primary" onclick="location.reload()">Повторить</button></div>`;
+      return;
+    }
     await ensureGuest();
     try { await boot(); }
     catch (e) {
       if (e.code === 'auth' && !INIT) { HASL = false; try { localStorage.removeItem('link'); } catch (_) {} setToken(''); await ensureGuest(); await boot(); }   // токен потерян: новый аккаунт
       else throw e;
     }
-  } catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}</div>`; }
+  } catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">Обновить</button></div>`; }
 })();
 </script>
 </body>
