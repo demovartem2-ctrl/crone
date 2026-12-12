@@ -335,7 +335,7 @@ const hapTap = () => { try { tg.HapticFeedback.impactOccurred('light'); } catch 
 
 const ERR = {
   bad_login: 'Логин: 3–24 символа, латиница, цифры, _ . -', bad_password: 'Пароль: от 6 до 64 символов',
-  exists: 'Такой логин уже занят', has_login: 'Логин уже задан', not_tg: 'Логин создаётся только из Telegram',
+  exists: 'Такой логин уже занят', limit: 'С этой сети уже создан аккаунт — войди в него', has_login: 'У этого Telegram уже есть аккаунт — войди', not_tg: 'Регистрация только в Telegram',
   bad_credentials: 'Неверный логин или пароль', rate: 'Слишком много попыток, подожди несколько минут',
   funds: 'Недостаточно крон', banned: 'Ты забанен',
   auth: 'Сессия устарела — обнови страницу',
@@ -350,24 +350,32 @@ function setToken(t) {
   TOKEN = t || '';
   try { if (t) localStorage.setItem('guest', t); else localStorage.removeItem('guest'); } catch (e) {}
 }
-function authScreen() {
+function authScreen(mode) {
+  const reg = mode === 'reg';
   $('#app').classList.add('noauth');
   $('#main').innerHTML = `
     <div class="card" style="margin-top:28px;text-align:center">
       <div style="font-size:46px">⚡</div>
       <b style="font-size:22px">CRON</b>
-      <div style="color:var(--muted);font-size:14px;margin:8px 0 16px">Вход в аккаунт</div>
+      <div class="seg" style="margin:16px 0 14px">
+        <button class="${reg ? '' : 'on'}" data-auth="login">Вход</button>
+        <button class="${reg ? 'on' : ''}" data-auth="reg">Регистрация</button>
+      </div>
       <input id="lg" placeholder="Логин" autocomplete="username" autocapitalize="off" style="font-size:17px;margin-bottom:10px">
-      <input id="pw" type="password" placeholder="Пароль" autocomplete="current-password" style="font-size:17px">
+      <input id="pw" type="password" placeholder="Пароль" autocomplete="${reg ? 'new-password' : 'current-password'}" style="font-size:17px">
       <div id="aerr" style="color:var(--bad);font-size:13.5px;min-height:20px;margin:8px 0 4px"></div>
-      <button class="btn primary" id="agoBtn">Войти</button>
-      <small style="display:block;color:var(--muted);margin-top:12px;line-height:1.5">Аккаунт один на Telegram и создаётся там автоматически.<br>Открой игру в Telegram → Профиль → «Логин для входа», чтобы задать логин и пароль.</small>
+      <button class="btn primary" id="agoBtn">${reg ? 'Зарегистрироваться' : 'Войти'}</button>
+      <small style="display:block;color:var(--muted);margin-top:12px;line-height:1.5">${reg
+        ? 'Логин 3–24 символа (латиница, цифры, _ . -), пароль от 6 символов. Не используй пароль от других сервисов.' + (INIT ? ' На один Telegram — один аккаунт.' : '')
+        : 'Введи логин и пароль от своего аккаунта.'}</small>
     </div>`;
   const go = async () => {
     const err = $('#aerr'), b = $('#agoBtn');
     err.textContent = ''; b.disabled = true;
     try {
-      const r = await fetch('/api/auth/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      const h = {'Content-Type': 'application/json'};
+      if (INIT) h['X-Init-Data'] = INIT;
+      const r = await fetch('/api/auth/' + (reg ? 'register' : 'login'), {method: 'POST', headers: h,
         body: JSON.stringify({login: $('#lg').value.trim(), password: $('#pw').value})});
       let d = {}; try { d = await r.json(); } catch (e) {}
       if (!r.ok || !d.token) throw new Error(ERR[d.error] || ERR.server);
@@ -378,6 +386,19 @@ function authScreen() {
   };
   $('#agoBtn').onclick = go;
   $('#pw').onkeydown = e => { if (e.key === 'Enter') go(); };
+  document.querySelectorAll('[data-auth]').forEach(x => x.onclick = () => authScreen(x.dataset.auth));
+}
+async function startAuth() {          // после этого вызова игрок обязан войти или зарегистрироваться
+  if (INIT) {
+    let st = {};
+    try {
+      const r = await fetch('/api/auth/state', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Init-Data': INIT}, body: '{}'});
+      st = await r.json();
+      if (!r.ok) throw new Error(ERR[st.error] || ERR.server);
+    } catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">Обновить</button></div>`; return; }
+    return authScreen(st.registered ? 'login' : 'reg');
+  }
+  authScreen('login');
 }
 async function logout() {
   try { await fetch('/api/auth/logout', {method: 'POST', headers: {'X-Token': TOKEN}}); } catch (e) {}
@@ -388,7 +409,8 @@ async function logout() {
 
 async function api(path, body = {}) {
   const headers = {'Content-Type': 'application/json'};
-  if (INIT) headers['X-Init-Data'] = INIT; else if (TOKEN) headers['X-Token'] = TOKEN;
+  if (INIT) headers['X-Init-Data'] = INIT;
+  if (TOKEN) headers['X-Token'] = TOKEN;
   let r;
   try { r = await fetch('/api/' + path, {method: 'POST', headers, body: JSON.stringify(body)}); }
   catch (e) { throw new Error('Нет связи с сервером'); }
@@ -1141,11 +1163,6 @@ function renderProfile() {
       <button class="btn" data-act="copyid">Копировать</button>
     </div>
     <div class="card" style="font-size:12.5px;color:var(--muted);line-height:1.6;margin-bottom:12px">Вход: <b style="color:var(--text)">${{tg: 'через Telegram', link: 'по ссылке из бота', guest: 'гость этого браузера'}[S.me.via] || '—'}</b>${S.me.raw_id && String(S.me.raw_id) !== String(u.id) ? ` · Telegram присылает ID ${esc(S.me.raw_id)}` : ''}</div>
-    ${S.me.can_set_login ? `<div class="card"><label>🔑 Логин для входа с других устройств</label>
-      <input id="nl" placeholder="Логин" autocapitalize="off" autocomplete="off" style="font-size:16px;margin-bottom:8px">
-      <input id="np" type="password" placeholder="Пароль (от 6 символов)" autocomplete="new-password" style="font-size:16px;margin-bottom:8px">
-      <small style="display:block;color:var(--muted);margin-bottom:10px">Не используй пароль от других сервисов.</small>
-      <button class="btn primary" data-act="setlogin">Сохранить</button></div>` : ''}
     ${S.me.login ? `<div class="card" style="font-size:13px;color:var(--muted);margin-bottom:12px">Логин: <b style="color:var(--text)">${esc(S.me.login)}</b></div>` : ''}
     ${S.me.pair ? `<button class="btn" data-act="pair" style="margin-bottom:12px">${u.kind === 'guest' ? '🔗 Привязать к моему Telegram' : '🔧 ID не тот? Исправить'}</button>` : ''}
     <div class="stats">
@@ -1161,7 +1178,7 @@ function renderProfile() {
     ${settingsHtml()}
     ${S.me.is_admin ? '<button class="btn gold" data-act="admin" style="margin-bottom:10px">💀 Админ-панель</button>' : ''}
     <button class="btn" data-act="support">🆘 Поддержка</button>
-    ${!INIT && TOKEN ? '<button class="btn" data-act="logout" style="margin-top:10px">🚪 Выйти из аккаунта</button>' : ''}`);
+    ${TOKEN ? '<button class="btn" data-act="logout" style="margin-top:10px">🚪 Выйти из аккаунта</button>' : ''}`);
 }
 
 async function usePromo() {
@@ -1258,12 +1275,6 @@ document.addEventListener('click', e => {
       CFG = {...CFG_DEF}; applyCfg(); saveCfg(); hapTap(); renderProfile();
       break;
     case 'logout': logout(); break;
-    case 'setlogin':
-      guard(async () => {
-        const d = await api('setlogin', {login: ($('#nl').value || '').trim(), password: $('#np').value || ''});
-        S.me.login = d.login; S.me.can_set_login = false; toast('✅ Логин сохранён'); renderProfile();
-      });
-      break;
     case 'copyid': hapTap(); copyText(String(S.me.user.display_id)); break;
     case 'admin': location.href = '/admin' + location.hash; break;
     case 'support':
@@ -1304,14 +1315,14 @@ async function boot() {
 
 (async function init() {
   try {
-    if (IN_TG && !INIT && !HASL) {       // внутри Telegram без initData: НЕ создаём случайного гостя
+    if (IN_TG && !INIT) {       // внутри Telegram без initData: НЕ создаём случайного гостя
       $('#main').innerHTML = `<div class="hello">Не удалось получить данные Telegram.<br>Закрой приложение и открой снова из чата с ботом.<br><br><button class="btn primary" onclick="location.reload()">Повторить</button></div>`;
       return;
     }
-    if (!INIT && !TOKEN && !HASL) { authScreen(); return; }       // вне Telegram: вход / регистрация
+    if (!TOKEN) { await startAuth(); return; }          // без входа в игру не пускаем
     try { await boot(); }
     catch (e) {
-      if (e.code === 'auth' && !INIT) { setToken(''); try { localStorage.removeItem('link'); } catch (_) {} HASL = false; authScreen(); }
+      if (e.code === 'auth') { setToken(''); await startAuth(); }       // сессия закончилась: войти заново
       else throw e;
     }
   } catch (e) { $('#main').innerHTML = `<div class="hello">${esc(e.message)}<br><br><button class="btn" onclick="location.reload()">Обновить</button></div>`; }
