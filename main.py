@@ -1,4 +1,5 @@
 import asyncio
+import collections
 import hashlib
 import hmac
 import html
@@ -1614,6 +1615,7 @@ def api_route(fn, admin: bool = False):
             body = await read_json(request)
             body["_raw"] = request.get("raw_id")
             body["_sess"] = bool(request.get("sess"))
+            body["_name"] = uname
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
@@ -1695,14 +1697,30 @@ async def api_me(uid: int, body: dict):
         "daily": daily_view(info),
         "is_admin": is_admin(uid) and not body.get("_sess"),
         "guest": uid < 0,
+        "feed": feed_list(),
         "online": online_count(),
         "total": total,
     }
 
 
+WIN_FEED: collections.deque = collections.deque(maxlen=30)
+
+
+def feed_add(uid: int, body: dict, game: str, bet: int, payout: int):
+    """Лента крупных выигрышей: ник скрыт (две первые буквы), в памяти, без записи в БД."""
+    if bet <= 0 or payout < bet * 3 or payout - bet < 500:
+        return
+    nm = body.get("_name") or f"ID{display_id(uid)}"
+    WIN_FEED.appendleft({"n": nm[:2] + "***", "g": game, "m": round(payout / bet, 2), "p": payout, "t": int(time.time())})
+
+
+def feed_list() -> list:
+    return list(WIN_FEED)[:12]
+
+
 async def api_ping(uid: int, body: dict):
     bal, total = await asyncio.gather(get_balance(uid), get_total_users_count())
-    return {"online": online_count(), "total": total, "balance": bal}
+    return {"online": online_count(), "total": total, "balance": bal, "feed": feed_list()}
 
 
 async def api_daily(uid: int, body: dict):
@@ -1724,6 +1742,7 @@ async def api_instant(uid: int, body: dict):
     if roll is None:
         raise ApiError("funds")
     win, payout, bal = roll
+    feed_add(uid, body, key, bet, payout)
     return {"win": win, "bet": bet, "payout": payout, "balance": bal}
 
 
@@ -1733,6 +1752,7 @@ async def api_wheel(uid: int, body: dict):
     if res is None:
         raise ApiError("funds")
     mult, payout, bal = res
+    feed_add(uid, body, "wheel", bet, payout)
     return {"mult": mult, "bet": bet, "payout": payout, "balance": bal}
 
 
@@ -1742,6 +1762,7 @@ async def api_fish(uid: int, body: dict):
     if res is None:
         raise ApiError("funds")
     idx, mult, payout, bal = res
+    feed_add(uid, body, "fish", bet, payout)
     return {"fish": idx, "mult": mult, "bet": bet, "payout": payout, "balance": bal}
 
 
@@ -1757,6 +1778,7 @@ async def api_upgrade(uid: int, body: dict):
     if res is None:
         raise ApiError("funds")
     win, payout, bal, roll = res
+    feed_add(uid, body, "upgrader", bet, payout)
     return {"win": win, "bet": bet, "payout": payout, "balance": bal, "roll": roll, "bp": bp}
 
 
@@ -1798,6 +1820,7 @@ async def api_mines_open(uid: int, body: dict):
                 "bet": g["bet"], "balance": extra}
     if status == "win":
         payout, bal = extra
+        feed_add(uid, body, "mines", g["bet"], payout)
         return {"status": "win", "payout": payout, "balance": bal, "mines": g["mines"],
                 "opened": g["opened"], "bet": g["bet"]}
     return {"status": "safe", "game": mines_view(g)}
@@ -1810,6 +1833,7 @@ async def api_mines_cashout(uid: int, body: dict):
     if status == "empty":
         raise ApiError("empty")
     payout, bal = extra
+    feed_add(uid, body, "mines", g["bet"], payout)
     return {"status": "cashout", "payout": payout, "balance": bal, "bet": g["bet"],
             "mult": round(mines_multiplier(len(g["opened"]), g["diff"]), 4),
             "mines": g["mines"], "opened": g["opened"]}
