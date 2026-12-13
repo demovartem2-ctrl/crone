@@ -1207,4 +1207,163 @@ function vFish() {
       const bob = $('#bob'), ln = $('#line');
       bob.animate([{transform: 'translateY(-40px)'}, {transform: 'translateY(0)'}], {duration: 450, easing: 'ease-in'});
       tone(300, .15, 'triangle', .05);
-      setTimeout(() => { const b = $('#bob'); if (!b) return; const [bx, by] = ctr(b); sparks(bx, by, 18, ['#8fd3ff', '#fff', '#3b82f6'], {sp: 4, up: 2.5, life: 28}); const pd = $('#pond'); pd.classList.remove('go'); void pd.offsetWidth; pd.classList.add('go'); 
+      setTimeout(() => { const b = $('#bob'); if (!b) return; const [bx, by] = ctr(b); sparks(bx, by, 18, ['#8fd3ff', '#fff', '#3b82f6'], {sp: 4, up: 2.5, life: 28}); const pd = $('#pond'); pd.classList.remove('go'); void pd.offsetWidth; pd.classList.add('go'); void pd.offsetWidth; pd.classList.add('go'); tone(220, .12, 'sine', .04); }, 430) 
+      const r = await rp;
+      await sleep(500);
+      for (let i = 0; i < 4; i++) { await bob.animate([{transform: 'translateY(0)'}, {transform: 'translateY(14px)'}, {transform: 'translateY(0)'}], {duration: 260}).finished; tone(260, .06, 'sine', .04); }
+      const f = FISHES[r.fish], boot = r.fish === 0 || r.fish === 1;
+      $('#catch').innerHTML = `<i class="cf">${smiley(r.mult >= 3 ? 'joy' : r.mult >= 1 ? 'smile' : 'sad')}</i>` + fishSVG(f[1], r.fish === 0) + `<b>${f[0]}</b><span>x${r.mult}</span>`;
+      $('#catch').classList.add('on');
+      const sv = $('#catch svg:not(.x)'); const fsv = $('#catch > svg'); fsv && fsv.animate([{transform: 'translateY(46px) rotate(-35deg) scale(.6)'}, {transform: 'translateY(-16px) rotate(8deg) scale(1.1)'}, {transform: 'none'}], {duration: 620, easing: 'ease-out'});
+      { const [cx0, cy0] = ctr($('#catch'));
+        if (r.mult >= 1) { sparks(cx0, cy0, 22, ['#ffd23f', '#fff', '#8fd3ff'], {sp: 6}); if (r.mult >= 10) { coinRain(cx0, cy0, 26); shock(cx0, cy0, '#ffb703', 110); } }
+        else sparks(cx0, cy0, 8, ['#7a8fa0'], {sp: 3}); }
+      await sleep(450);
+      setBal(r.balance); rec(r.bet, r.payout);
+      if (r.payout > r.bet) { result(true, '+' + fmt(r.payout - r.bet) + ' крон'); confetti(r.mult >= 10 ? 110 : 50); }
+      else if (r.payout === 0) result(false, 'Ничего не клюнуло · −' + fmt(r.bet));
+      else result(false, 'Мелочь · −' + fmt(r.bet - r.payout));
+    } finally { const p = $('#play'); if (p) p.disabled = false; }
+  });
+}
+
+/* ---------- мины ---------- */
+let MG = null, MC = [], REVEAL = 0;
+function cellFx(i, kind) {
+  const el = document.querySelector(`#mg .cell[data-i="${i}"]`); if (!el) return; const [x, y] = ctr(el);
+  if (kind === 'gem') { sparks(x, y, 14, ['#00e701', '#b6ffb6', '#fff'], {sp: 4.5, life: 26}); shock(x, y, '#00e701', 38); }
+  else if (kind === 'boom') { shock(x, y, '#ff4d4d', 150); shock(x, y, '#ffb703', 90); sparks(x, y, 54, ['#ff4d4d', '#ff9f1a', '#ffd23f', '#fff'], {sp: 10, life: 44, up: 2}); }
+  else sparks(x, y, 12, ['#ff4d4d', '#ff9f1a'], {sp: 4, life: 24});
+}
+function staggerReveal(i) {
+  const fin = MC.slice(), tok = ++REVEAL;
+  MC = fin.map((c, j) => (j === i || c === 'gem') ? c : ''); paintCells();
+  const ms = fin.map((c, j) => c === 'mine dim' ? j : -1).filter(j => j >= 0);
+  ms.forEach((j, n) => setTimeout(() => { if (tok !== REVEAL || MG) return; MC[j] = fin[j]; paintCells(); cellFx(j, 'pop'); tone(220 + n * 28, .08, 'square', .04); }, 320 + n * 130));
+  setTimeout(() => { if (tok !== REVEAL || MG) return; MC = fin; paintCells(); }, 320 + ms.length * 130 + 150);
+}
+function vMines() {
+  MG = S.me.mines; MC = Array(25).fill('');
+  if (MG) MG.opened.forEach(i => MC[i] = 'gem');
+  drawMines(true);
+}
+function drawMines(full) {
+  const L = S.cfg.mines_levels, act = !!MG;
+  if (full) {
+    $('#main').innerHTML = head('mines', 'Открывай камни и не наступи на мину') +
+      `<div id="mstat"></div><div class="stage"><div class="mg" id="mg">${MC.map((c, i) => `<button class="cell" data-i="${i}"></button>`).join('')}</div><div class="res" id="res"></div></div><div id="mctl"></div>`;
+    $('#mg').onclick = e => { const c = e.target.closest('.cell'); if (c) openCell(+c.dataset.i); };
+  }
+  paintCells();
+  $('#mstat').innerHTML = act ? `<div class="mstat"><div><small>Ставка</small><b class="num">${fmt(MG.bet)}</b></div><div><small>Икс</small><b class="num">x${MG.mult.toFixed(2)}</b></div><div><small>Забрать</small><b class="num" style="color:var(--g)">${fmt(MG.payout)}</b></div></div>` : '';
+  $('#mctl').innerHTML = act
+    ? `<button class="btn g" id="cash" ${MG.opened.length ? '' : 'disabled'}>Забрать ${fmt(MG.payout)}</button>`
+    : `<div class="card"><div class="lbl"><span>Мин на поле</span></div><div class="seg" id="diff">${L.map(l => `<button data-d="${l}" class="${S.mdiff === l ? 'on' : ''}">${l}</button>`).join('')}</div></div>${betBox()}<button class="btn g" id="start">${I.play}Начать игру</button>`;
+  if (act) $('#cash').onclick = cashout;
+  else {
+    bindBet();
+    $('#diff').onclick = e => { const b = e.target.closest('[data-d]'); if (!b) return; S.mdiff = +b.dataset.d; sfx.click(); document.querySelectorAll('#diff button').forEach(x => x.classList.toggle('on', x === b)); };
+    $('#start').onclick = startMines;
+  }
+}
+function paintCells() {
+  document.querySelectorAll('#mg .cell').forEach((el, i) => {
+    const c = MC[i], was = el.dataset.s || '';
+    if (c === was) return; el.dataset.s = c;
+    el.className = 'cell ' + (c || '');
+    el.innerHTML = c === 'gem' || c === 'gem dim' ? I.gem : c === 'mine' || c === 'mine dim' ? I.mine : '';
+  });
+}
+function startMines() {
+  guard(async () => {
+    const bet = getBet(); if (!bet) return;
+    const r = await api('mines/start', {diff: S.mdiff, bet});
+    REVEAL++; MG = r.game; MC = Array(25).fill(''); S.me.mines = MG; S.me.user.spent += bet; setBal(r.balance); sfx.click();
+    drawMines(true);
+  });
+}
+function openCell(i) {
+  if (!MG || MC[i] || S.busy) return;
+  guard(async () => {
+    const r = await api('mines/open', {idx: i});
+    if (r.status === 'safe') { MG = r.game; S.me.mines = MG; MC[i] = 'gem'; sfx.gem(); tone(700 + MG.opened.length * 45, .1, 'sine', .05, .05); drawMines(false); cellFx(i, 'gem'); return; }
+    if (r.status === 'dup') { MG = r.game; return; }
+    endMines(r, r.status === 'win');
+    if (r.status === 'boom') { MC[i] = 'mine'; sfx.boom(); try { tg.HapticFeedback.notificationOccurred('error'); } catch (e) {} const mg = $('#mg'); if (mg) { mg.classList.remove('quake'); void mg.offsetWidth; mg.classList.add('quake'); } }
+    setBal(r.balance);
+    if (r.status === 'boom') { staggerReveal(i); cellFx(i, 'boom'); } else { paintCells(); const mgb = $('#mg'); if (mgb) { const [mx, my] = ctr(mgb); coinRain(mx, my, 40); } }
+    rec(r.bet, r.status === 'win' ? r.payout : 0, {counted: true, gems: r.opened.length});
+    if (r.status === 'win') { result(true, '+' + fmt(r.payout - r.bet) + ' крон'); confetti(100); }
+    else result(false, 'Мина · −' + fmt(r.bet));
+  });
+}
+function endMines(r, ok) {
+  MC = Array(25).fill('');
+  r.opened.forEach(i => MC[i] = 'gem');
+  r.mines.forEach(i => { if (!MC[i]) MC[i] = 'mine dim'; });
+  for (let i = 0; i < 25; i++) if (!MC[i]) MC[i] = 'gem dim';
+  MG = null; S.me.mines = null; drawMines(false);
+}
+function cashout() {
+  guard(async () => {
+    const r = await api('mines/cashout');
+    endMines(r, true); setBal(r.balance); rec(r.bet, r.payout, {counted: true, gems: r.opened.length});
+    result(true, 'x' + r.mult.toFixed(2) + ' · +' + fmt(r.payout - r.bet) + ' крон'); confetti(r.mult >= 3 ? 90 : 40);
+    const mgc = $('#mg'); if (mgc) { const [mx, my] = ctr(mgc); coinRain(mx, my - 20, Math.min(40, 14 + Math.round(r.mult * 3))); shock(mx, my, '#00e701', 130); }
+  });
+}
+
+/* ---------- запуск ---------- */
+function fatal(msg, retry = true) {
+  const b = $('#boot'); b.style.display = 'grid';
+  b.innerHTML = `<div><p>${esc(msg)}</p>${retry ? '<button class="btn g" style="margin-top:16px" onclick="location.reload()">Обновить</button>' : ''}<p style="font-size:11px;opacity:.6;margin-top:14px;max-width:320px;word-break:break-word">${esc(window.diagText())}</p></div>`;
+}
+let loaded = false;
+setTimeout(() => { if (!loaded) fatal('Сервер долго отвечает. Попробуй обновить.'); }, 20000);
+async function boot() {
+  const inTg = !!(window.TelegramWebviewProxy || (window.Telegram && Telegram.WebView) || /tgWebApp/.test(location.hash + location.search) || /Telegram/i.test(navigator.userAgent));
+  DIAG.st = 'ожидание данных Telegram';
+  for (let i = 0; !INIT && inTg && i < 25; i++) { await sleep(150); INIT = readInit(); }   // внутри Telegram ждём данные, а не заводим гостя
+  if (!INIT) {
+    let t = ''; try { t = new URLSearchParams(location.search).get('t') || ''; } catch (e) {}
+    try {
+      if (t) {
+        const r = await fetch('/api/session/claim', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({t})});
+        const d = await r.json();
+        if (!r.ok) { loaded = true; return fatal(ERR[d.error] || ERR.server, false); }
+        SESS = d.token; try { localStorage.setItem('sess', SESS); } catch (e) {}
+        history.replaceState(null, '', location.pathname);
+      } else if (!SESS) {                       // первый заход с этого устройства: аккаунт создаётся сам
+        const r = await fetch('/api/session/new', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+        const d = await r.json();
+        if (!r.ok) { loaded = true; return fatal(ERR[d.error] || ERR.server, d.error !== 'limit'); }
+        SESS = d.token; try { localStorage.setItem('sess', SESS); } catch (e) {}
+      }
+    } catch (e) { loaded = true; return fatal(ERR.net); }
+  }
+  try {
+    S.me = await api('me', {}, 4);
+  } catch (e) {
+    loaded = true;
+    if (!INIT && e.code === 'auth') { try { localStorage.removeItem('sess'); } catch (x) {} return fatal('Сессия не найдена. Обнови страницу.'); }
+    return fatal(e.message);
+  }
+  loaded = true;
+  try {
+  S.cfg = S.me.config; S.bet = Math.max(S.cfg.min_bet, S.cfg.presets[2] || 100);
+  loadLocal();
+  $('#uid').textContent = S.me.user.display_id; setBal(S.me.user.balance, false);
+  $('#idc').onclick = () => copy(String(S.me.user.display_id));
+  $('#boot').style.display = 'none'; renderLive();
+  let g = ''; try { g = new URLSearchParams(location.search).get('g') || ''; } catch (e) {}
+  drawNav(); go(TITLES[g] ? g : S.me.mines ? 'mines' : 'lobby');
+  const tick = () => { if (S.me.daily.left > 0) S.me.daily.left = Math.max(0, S.me.daily.left - 60); if (S.route === 'lobby') drawDaily(); };
+  setInterval(tick, 60000);
+  window.__booted = true;
+  } catch (e) { DIAG.err = String((e && e.message) || e); return fatal('Ошибка запуска: ' + DIAG.err); }
+}
+boot().catch(e => { DIAG.err = String((e && e.message) || e); fatal('Ошибка загрузки: ' + DIAG.err); });
+</script>
+</body>
+</html>
+                 
