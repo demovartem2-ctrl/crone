@@ -629,8 +629,6 @@ async def session_user(tok: str) -> Optional[int]:
     return u
 
 
-
-# ===== КОНЕЦ ЧАСТИ 1 из 4 =====
 async def api_new_device(request: web.Request):
     """Аккаунт для устройства без Telegram: создаётся при первом заходе, без форм и паролей.
     Секрет живёт только в этом браузере. Новые аккаунты ограничены по IP (ACC_PER_IP за 24 часа)."""
@@ -657,6 +655,8 @@ async def api_new_device(request: web.Request):
     return web.json_response({"token": tok})
 
 
+
+# ===== КОНЕЦ ЧАСТИ 1 из 4 =====
 async def api_claim(request: web.Request):
     if not rate_ok(request, 20, 300):
         return web.json_response({"error": "rate"}, status=429)
@@ -943,6 +943,25 @@ async def run_broadcast(admin_id: int, text: str, users: list):
 
 
 # ======================= БОТ =======================
+def group_menu_kb(uid: int) -> InlineKeyboardMarkup:
+    """Меню для групп: в группах нельзя открывать мини-апп кнопкой, поэтому игры идут прямо в чате."""
+    b = InlineKeyboardBuilder()
+    for k in ("foot", "basket", "dice", "dart", "bowl", "slot"):
+        g = CHAT_GAMES[k]
+        b.button(text=f"{g['emoji']} {g['title']}", callback_data=f"cg:{k}:pick:0")
+    b.button(text="🎁 Бонус", callback_data="m:daily")
+    b.button(text="🏆 Топ", callback_data="m:top")
+    b.button(text="👤 Профиль", callback_data="m:profile")
+    b.button(text="🤝 Пригласить", callback_data="m:ref")
+    b.button(text="📖 Команды", callback_data="m:help")
+    rows = [3, 3, 3, 2]
+    if bot_username:
+        b.button(text="🚀 Мини-приложение (в личке бота)", url=f"https://t.me/{bot_username}?start=app")
+        rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
 def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     rows = []
@@ -954,6 +973,8 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
+    b.button(text="🎮 Игры в чате: ⚽ 🏀 🎲 🎯 🎳 🎰", callback_data="m:games")
+    rows.append(1)
     b.button(text="🎁 Бонус", callback_data="m:daily")
     b.button(text="🏆 Топ", callback_data="m:top")
     b.button(text="👤 Профиль", callback_data="m:profile")
@@ -971,6 +992,8 @@ async def access_middleware(handler, event, data):
     user = getattr(event, "from_user", None)
     if user is None or user.is_bot:
         return await handler(event, data)
+    if user.id in (1087968824, 136817688):     # «анонимный админ» группы и канал: у них общий ID на всех, аккаунт не создаём
+        return
     mark_online(user.id)
     spawn(record_bot_seen(user.id, user.username))
     spawn(set_personal_menu(user.id))
@@ -1021,7 +1044,7 @@ def bar(v: int, n: int = 7) -> str:
     return "▰" * v + "▱" * (n - v)
 
 
-async def home_text(uid: int, name: str, created: bool = False) -> str:
+async def home_text(uid: int, name: str, created: bool = False, group: bool = False) -> str:
     info = await get_user_info(uid)
     bal = info["balance"] if info else 0
     left = daily_view(info)["left"] if info else 0
@@ -1036,7 +1059,8 @@ async def home_text(uid: int, name: str, created: bool = False) -> str:
             f"🎁 Бонус    <b>{bonus}</b>\n"
             f"🟢 Онлайн   <b>{online_count()}</b>   👥 Игроков <b>{fmt(total)}</b>\n"
             "━━━━━━━━━━━━━━━\n"
-            "Выбирай, во что сыграем 👇")
+            + ("Играй прямо в чате: <code>/foot 100</code>, <code>/basket 100</code>, <code>/dice 100</code> 👇" if group
+               else "Выбирай, во что сыграем 👇"))
 
 
 @router.message(Command("start", "menu"))
@@ -1059,13 +1083,18 @@ async def cmd_start(message: types.Message):
             spawn(send_safe(ref, f"🤝 По твоей ссылке зашёл новый игрок! Бонус: <b>+{kr(REF_BONUS)}</b>"))
     info = await get_user_info(uid)
     created = bool(info and info["age"] is not None and info["age"] < 120)
-    await message.answer(ref_note + await home_text(uid, message.from_user.first_name, created),
-                         reply_markup=main_menu_kb(uid))
+    private = message.chat.type == "private"
+    await message.answer(ref_note + await home_text(uid, message.from_user.first_name, created, group=not private),
+                         reply_markup=main_menu_kb(uid) if private else group_menu_kb(uid))
 
 
 @router.message(Command("web"))
 async def cmd_web(message: types.Message):
     if not WEBAPP_URL:
+        return
+    if message.chat.type != "private":
+        await message.answer("🔒 Ссылка для входа выдаётся только в личных сообщениях бота: по ней заходят в твой аккаунт."
+                             + (f"\nОткрой @{bot_username} и напиши /web" if bot_username else ""))
         return
     link = await make_web_link(message.from_user.id)
     await message.answer("🌐 <b>Вход из браузера</b>\nСсылка одноразовая, действует 10 минут. "
@@ -1104,6 +1133,9 @@ async def cmd_admin(message: types.Message):
         return
     if not WEBAPP_URL:
         await message.answer("⚠️ Не задан WEBAPP_URL, не могу открыть панель.")
+        return
+    if message.chat.type != "private":
+        await message.answer("💀 Админ-панель открывается только в личке бота" + (f": @{bot_username}" if bot_username else "") + ". Напиши /admin там.")
         return
     b = InlineKeyboardBuilder()
     b.button(text="💀 Открыть админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
@@ -1325,6 +1357,9 @@ async def cg_callbacks(cb: types.CallbackQuery):
     except ValueError:
         await cb.answer()
         return
+    anyone = owner == 0                       # кнопка общего меню в группе: работает для любого нажавшего
+    if anyone:
+        owner = cb.from_user.id
     if cb.from_user.id != owner:
         await cb.answer("Это чужая ставка. Напиши /games, чтобы сыграть самому", show_alert=True)
         return
@@ -1334,6 +1369,8 @@ async def cg_callbacks(cb: types.CallbackQuery):
     if key == "menu":
         await cb.answer()
         try:
+            if anyone:
+                raise ValueError
             await cb.message.edit_text(cg_menu_text(), reply_markup=cg_menu_kb(owner))
         except Exception:
             await cb.message.answer(cg_menu_text(), reply_markup=cg_menu_kb(owner))
@@ -1346,6 +1383,8 @@ async def cg_callbacks(cb: types.CallbackQuery):
         await cb.answer()
         txt = f"{g['emoji']} <b>{g['title']}</b>\n{g['rule']}\n\nВыбери ставку 👇"
         try:
+            if anyone:
+                raise ValueError
             await cb.message.edit_text(txt, reply_markup=cg_bet_kb(key, owner))
         except Exception:
             await cb.message.answer(txt, reply_markup=cg_bet_kb(key, owner))
@@ -1559,9 +1598,14 @@ async def cmd_promo(message: types.Message, command: CommandObject):
     }.get(status, "❌ Ошибка"))
 
 
-def screen_kb(uid: int) -> InlineKeyboardMarkup:
+def screen_kb(uid: int, private: bool = True) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     rows = []
+    if not private:
+        b.button(text="🎮 Игры", callback_data="m:games")
+        b.button(text="‹ Меню", callback_data="m:home")
+        b.adjust(2)
+        return b.as_markup()
     if WEBAPP_URL:
         b.button(text="🚀 Играть", web_app=WebAppInfo(url=app_url(uid, "/")))
         rows.append(1)
@@ -1572,7 +1616,10 @@ def screen_kb(uid: int) -> InlineKeyboardMarkup:
 
 
 async def show_screen(cb: types.CallbackQuery, text: str, kb: InlineKeyboardMarkup):
-    """Меняем то же сообщение вместо нового: меню остаётся чистым и «живым»."""
+    """В личке меняем то же сообщение, в группе отвечаем новым: меню общее, его нажимают разные люди."""
+    if cb.message.chat.type != "private":
+        await cb.message.answer(text, reply_markup=kb)
+        return
     try:
         await cb.message.edit_text(text, reply_markup=kb)
     except TelegramBadRequest as e:
@@ -1586,11 +1633,18 @@ async def show_screen(cb: types.CallbackQuery, text: str, kb: InlineKeyboardMark
 @router.callback_query(F.data.startswith("m:"))
 async def menu_callbacks(cb: types.CallbackQuery):
     uid, what = cb.from_user.id, cb.data[2:]
+    private = bool(cb.message) and cb.message.chat.type == "private"
     try:
+        if what == "web" and not private:
+            await cb.answer("Ссылка для входа выдаётся только в личке бота", show_alert=True)
+            return
         await cb.answer()          # сразу убираем «часики» на кнопке, дальше можно не торопиться
     except Exception:
         pass
     if not cb.message:
+        return
+    if what == "games":
+        await cb.message.answer(cg_menu_text(), reply_markup=cg_menu_kb(uid))
         return
     if what == "web":
         link = await make_web_link(uid)
@@ -1599,17 +1653,18 @@ async def menu_callbacks(cb: types.CallbackQuery):
                                 disable_web_page_preview=True)
         return
     if what == "home":
-        text, kb = await home_text(uid, cb.from_user.first_name), main_menu_kb(uid)
+        text = await home_text(uid, cb.from_user.first_name, group=not private)
+        kb = main_menu_kb(uid) if private else group_menu_kb(uid)
     elif what == "daily":
-        text, kb = await daily_text(uid), screen_kb(uid)
+        text, kb = await daily_text(uid), screen_kb(uid, private)
     elif what == "top":
-        text, kb = await top_text(uid), screen_kb(uid)
+        text, kb = await top_text(uid), screen_kb(uid, private)
     elif what == "profile":
-        text, kb = await profile_text(uid), screen_kb(uid)
+        text, kb = await profile_text(uid), screen_kb(uid, private)
     elif what == "ref":
-        text, kb = await ref_text(uid), screen_kb(uid)
+        text, kb = await ref_text(uid), screen_kb(uid, private)
     elif what == "help":
-        text, kb = USER_HELP + (ADMIN_HELP if is_admin(uid) else ""), screen_kb(uid)
+        text, kb = USER_HELP + (ADMIN_HELP if is_admin(uid) else ""), screen_kb(uid, private)
     else:
         return
     await show_screen(cb, text, kb)
@@ -1899,8 +1954,12 @@ def api_route(fn, admin: bool = False):
                     if not rate_ok(request, 10, 300):
                         return web.json_response({"error": "rate"}, status=429)
                     return web.json_response({"error": "forbidden"}, status=403)
+            t_start = time.time()
             auth = await authenticate(request)
             if not auth:
+                log.warning("API %s: нет авторизации (initData: %s, сессия: %s)", request.path,
+                            "есть" if request.headers.get("X-Init-Data") else "нет",
+                            "есть" if request.headers.get("X-Session") else "нет")
                 return web.json_response({"error": "auth"}, status=401)
             uid, uname = auth
             if admin and (request.get("sess") or not is_admin(uid)):
@@ -1916,6 +1975,8 @@ def api_route(fn, admin: bool = False):
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
             data = await asyncio.wait_for(fn(uid, body), 25)
+            if time.time() - t_start > 2:
+                log.warning("API %s uid=%s: медленно, %.1f с", request.path, uid, time.time() - t_start)
         except ApiError as e:
             return web.json_response({"error": e.code}, status=400)
         except asyncio.TimeoutError:
