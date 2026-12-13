@@ -1073,13 +1073,25 @@ async def cmd_web(message: types.Message):
 
 @router.message(Command("id"))
 async def cmd_id(message: types.Message):
-    uid = message.from_user.id
-    text = (f"🆔 Твой настоящий ID: <code>{uid}</code>\n"
-            f"👑 Админ: <b>{'да' if is_admin(uid) else 'нет'}</b>")
+    u = message.from_user
+    uid = u.id
+    lines = [f"🆔 <b>Твой ID:</b> <code>{uid}</code>"]
+    lines.append("👤 " + (f"@{esc(u.username)}" if u.username else esc(u.first_name or "без имени")))
+    if is_admin(uid):
+        lines.append("👑 Админ: <b>да</b>")
+    try:
+        lines.append(f"🪙 Баланс: <b>{kr(await get_balance(uid))}</b>")
+    except Exception:
+        pass
     mine = sorted(a for a, r in alias_cache.items() if r == uid)
     if mine:
-        text += "\n📱 В мини-приложении Telegram присылает тебя как: " + ", ".join(f"<code>{a}</code>" for a in mine)
-    await message.answer(text)
+        lines.append("📱 В мини-приложении Telegram присылает тебя как: " + ", ".join(f"<code>{a}</code>" for a in mine))
+    if message.chat.type != "private":
+        lines.append(f"💬 ID этого чата: <code>{message.chat.id}</code>")
+    rp = message.reply_to_message
+    if rp and rp.from_user and not rp.from_user.is_bot:
+        lines.append(f"↪️ ID того, на чьё сообщение ты ответил: <code>{rp.from_user.id}</code>")
+    await message.answer("\n".join(lines))
 
 
 @router.message(Command("admin"))
@@ -1096,12 +1108,284 @@ async def cmd_admin(message: types.Message):
     await message.answer("💀 <b>Админ-панель</b>", reply_markup=b.as_markup())
 
 
+
+# ======================= ИГРЫ В ЧАТЕ (анимированные кубики Telegram) =======================
+# Бросок делает сам Telegram, поэтому шансы задаёт он. Выплаты подобраны так, чтобы возврат был около 92-94%.
+CHAT_GAMES = {
+    "foot":   {"emoji": "⚽", "title": "Футбол", "n": 5, "anim": 4.3, "feed": "football",
+               "pay": {3: 1550, 4: 1550, 5: 1550}, "rule": "гол (3 исхода из 5) — x1.55",
+               "ok": "ГОЛ!", "bad": "Мимо", "cmds": ("foot", "football", "fut"), "words": ("фут", "футбол")},
+    "basket": {"emoji": "🏀", "title": "Баскетбол", "n": 5, "anim": 4.3, "feed": "basket",
+               "pay": {4: 2300, 5: 2300}, "rule": "попадание (2 исхода из 5) — x2.3",
+               "ok": "В КОЛЬЦО!", "bad": "Не попал", "cmds": ("basket", "basketball", "bask"), "words": ("баскет", "баскетбол")},
+    "dice":   {"emoji": "🎲", "title": "Кубик", "n": 6, "anim": 3.4, "feed": "dice",
+               "pay": {5: 2800, 6: 2800}, "rule": "выпало 5 или 6 — x2.8",
+               "ok": "ВЫПАЛО!", "bad": "Не повезло", "cmds": ("dice", "cube"), "words": ("кубик", "кости")},
+    "dart":   {"emoji": "🎯", "title": "Дартс", "n": 6, "anim": 3.4, "feed": "dart",
+               "pay": {6: 5600}, "rule": "яблочко — x5.6",
+               "ok": "В ЯБЛОЧКО!", "bad": "Мимо", "cmds": ("dart", "darts"), "words": ("дартс",)},
+    "bowl":   {"emoji": "🎳", "title": "Боулинг", "n": 6, "anim": 4.3, "feed": "bowl",
+               "pay": {6: 5600}, "rule": "страйк — x5.6",
+               "ok": "СТРАЙК!", "bad": "Не страйк", "cmds": ("bowl", "bowling"), "words": ("боулинг",)},
+    "slot":   {"emoji": "🎰", "title": "Слоты", "n": 64, "anim": 3.4, "feed": "slot",
+               "pay": {1: 10000, 22: 10000, 43: 10000, 64: 30000}, "rule": "три в ряд — x10, три семёрки — x30",
+               "ok": "ДЖЕКПОТ!", "bad": "Пусто", "cmds": ("slot", "slots", "casino"), "words": ("слот", "слоты", "казино")},
+}
+chat_busy: dict = {}          # uid -> до какого времени идёт бросок
+
+
+def cg_mult(pm: int) -> str:
+    return f"x{pm / 1000:g}"
+
+
+def cg_menu_text() -> str:
+    lines = ["🎮 <b>Игры в чате</b>", "━━━━━━━━━━━━━━━"]
+    for k, g in CHAT_GAMES.items():
+        ch = len(g["pay"]) / g["n"] * 100
+        lines.append(f"{g['emoji']} /{g['cmds'][0]} — {g['rule']} · шанс {ch:.0f}%")
+    lines += ["━━━━━━━━━━━━━━━", "Ставка: <code>/foot 100</code>, <code>/foot 1к</code>, <code>/foot все</code>",
+              "Баланс общий с мини-приложением 🪙"]
+    return "\n".join(lines)
+
+
+def cg_menu_kb(uid: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for k, g in CHAT_GAMES.items():
+        b.button(text=f"{g['emoji']} {g['title']}", callback_data=f"cg:{k}:pick:{uid}")
+    b.adjust(3, 3)
+    return b.as_markup()
+
+
+def cg_bet_kb(key: str, uid: int) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    for v in (10, 50, 100, 500, 1000):
+        b.button(text=fmt(v), callback_data=f"cg:{key}:{v}:{uid}")
+    b.button(text="🔥 Ва-банк", callback_data=f"cg:{key}:all:{uid}")
+    b.button(text="‹ Игры", callback_data=f"cg:menu:x:{uid}")
+    b.adjust(5, 2)
+    return b.as_markup()
+
+
+def cg_again_kb(key: str, uid: int, bet: int, private: bool) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    rows = []
+    b.button(text=f"🔁 Ещё раз · {fmt(bet)}", callback_data=f"cg:{key}:{bet}:{uid}")
+    if bet * 2 <= MAX_AMOUNT:
+        b.button(text=f"×2 · {fmt(bet * 2)}", callback_data=f"cg:{key}:{bet * 2}:{uid}")
+        rows.append(2)
+    else:
+        rows.append(1)
+    b.button(text="🔥 Ва-банк", callback_data=f"cg:{key}:all:{uid}")
+    b.button(text="🎮 Игры", callback_data=f"cg:menu:x:{uid}")
+    rows.append(2)
+    if private and WEBAPP_URL:
+        b.button(text="🚀 Мини-приложение", web_app=WebAppInfo(url=app_url(uid, "/")))
+        rows.append(1)
+    elif bot_username:
+        b.button(text="🚀 Мини-приложение", url=f"https://t.me/{bot_username}")
+        rows.append(1)
+    b.adjust(*rows)
+    return b.as_markup()
+
+
+async def _credit(uid: int, amount: int):
+    async with db_pool.acquire() as c:
+        return await c.fetchval("UPDATE users SET balance=balance+$1 WHERE user_id=$2 RETURNING balance", amount, uid)
+
+
+async def _refund(uid: int, bet: int):
+    async with db_pool.acquire() as c:
+        return await c.fetchval(
+            "UPDATE users SET balance=balance+$1, spent=GREATEST(0, spent-$1) WHERE user_id=$2 RETURNING balance", bet, uid)
+
+
+async def cg_parse_bet(uid: int, text: str) -> Optional[int]:
+    a = (text or "").strip().lower().replace(" ", "")
+    if a in ("все", "всё", "all", "max", "allin", "вабанк", "ва-банк"):
+        bal = await get_balance(uid)
+        return min(bal, MAX_AMOUNT) if bal >= MIN_BET else None
+    m = re.fullmatch(r"(\d{1,12})([кk]{1,3})?", a)
+    if not m:
+        return None
+    v = int(m.group(1)) * 1000 ** len(m.group(2) or "")
+    return v if MIN_BET <= v <= MAX_AMOUNT else None
+
+
+async def cg_play(chat_id: int, uid: int, user: types.User, key: str, bet: int, private: bool) -> str:
+    """Возвращает: ok / busy / funds / error. Ставка списывается до броска, выплата зачисляется сразу после него."""
+    g = CHAT_GAMES[key]
+    now = time.time()
+    if chat_busy.get(uid, 0) > now:
+        return "busy"
+    chat_busy[uid] = now + 15
+    took = False
+    try:
+        if await _settle(uid, bet, 0) is None:
+            chat_busy.pop(uid, None)
+            return "funds"
+        took = True
+        dm = await bot.send_dice(chat_id, emoji=g["emoji"])
+        value = dm.dice.value
+        payout = bet * g["pay"].get(value, 0) // 1000
+        bal = await _credit(uid, payout) if payout else await get_balance(uid)
+        took = False
+        feed_add(uid, {"_name": user.username or user.first_name or f"ID{uid}"}, g["feed"], bet, payout)
+        chat_busy[uid] = time.time() + g["anim"] + 1
+        spawn(cg_result(dm, uid, user, key, bet, payout, bal, private))
+        return "ok"
+    except Exception as e:
+        log.warning("cg_play: %r", e)
+        chat_busy.pop(uid, None)
+        if took:                       # бросок не состоялся: возвращаем ставку
+            try:
+                await _refund(uid, bet)
+            except Exception:
+                log.exception("cg_refund")
+        return "error"
+
+
+async def cg_result(dm: types.Message, uid: int, user: types.User, key: str, bet: int, payout: int, bal: int, private: bool):
+    g = CHAT_GAMES[key]
+    await asyncio.sleep(g["anim"])
+    chat_busy.pop(uid, None)
+    name = f"<b>{esc(user.first_name or user.username or 'Игрок')}</b>"
+    if payout:
+        net = payout - bet
+        text = (f"{g['emoji']} <b>{g['ok']}</b> {name}\n"
+                f"💰 Ставка {kr(bet)} → выплата <b>{kr(payout)}</b> ({cg_mult(payout * 1000 // bet)})\n"
+                f"📈 Чистый плюс: <b>+{fmt(net)}</b>\n🪙 Баланс: <b>{kr(bal)}</b>")
+    else:
+        text = (f"{g['emoji']} {g['bad']}… {name}\n"
+                f"💸 Ставка {kr(bet)} сгорела\n🪙 Баланс: <b>{kr(bal)}</b>")
+    kb = cg_again_kb(key, uid, bet, private)
+    try:
+        await dm.reply(text, reply_markup=kb)
+    except Exception:
+        try:
+            await bot.send_message(dm.chat.id, text, reply_markup=kb)
+        except Exception as e:
+            log.warning("cg_result: %s", e)
+
+
+CG_FAIL = {"busy": "⏳ Подожди, предыдущий бросок ещё идёт", "funds": "❌ Не хватает крон на такую ставку",
+           "error": "⚠️ Не получилось бросить, ставка возвращена. Попробуй ещё раз"}
+
+
+async def cg_command(message: types.Message, key: str, args: Optional[str]):
+    u = message.from_user
+    g = CHAT_GAMES[key]
+    if not (args or "").strip():
+        await message.answer(f"{g['emoji']} <b>{g['title']}</b>\n{g['rule']}\n\nНапиши <code>/{g['cmds'][0]} 100</code> "
+                             f"или выбери ставку 👇", reply_markup=cg_bet_kb(key, u.id))
+        return
+    bet = await cg_parse_bet(u.id, args.split()[0])
+    if bet is None:
+        await message.answer(f"❌ Ставка: число от {MIN_BET}, например <code>/{g['cmds'][0]} 100</code>, "
+                             f"<code>/{g['cmds'][0]} 1к</code> или <code>/{g['cmds'][0]} все</code>")
+        return
+    st = await cg_play(message.chat.id, u.id, u, key, bet, message.chat.type == "private")
+    if st != "ok":
+        await message.answer(CG_FAIL[st])
+
+
+def _cg_handler(key: str):
+    async def h(message: types.Message, command: CommandObject):
+        await cg_command(message, key, command.args)
+    return h
+
+
+for _k, _g in CHAT_GAMES.items():
+    router.message.register(_cg_handler(_k), Command(*_g["cmds"]))
+
+_CG_WORDS = {w: k for k, g in CHAT_GAMES.items() for w in g["words"]}
+_CG_RE = re.compile(r"^\s*(" + "|".join(sorted(_CG_WORDS, key=len, reverse=True)) + r")(?:\s+(\S+))?\s*$", re.I)
+
+
+@router.message(F.text.regexp(_CG_RE))
+async def cg_text(message: types.Message):
+    m = _CG_RE.match(message.text or "")
+    if m:
+        await cg_command(message, _CG_WORDS[m.group(1).lower()], m.group(2))
+
+
+@router.message(Command("games"))
+async def cmd_games(message: types.Message):
+    await message.answer(cg_menu_text(), reply_markup=cg_menu_kb(message.from_user.id))
+
+
+@router.callback_query(F.data.startswith("cg:"))
+async def cg_callbacks(cb: types.CallbackQuery):
+    try:
+        _, key, b, owner = cb.data.split(":")
+        owner = int(owner)
+    except ValueError:
+        await cb.answer()
+        return
+    if cb.from_user.id != owner:
+        await cb.answer("Это чужая ставка. Напиши /games, чтобы сыграть самому", show_alert=True)
+        return
+    if not cb.message:
+        await cb.answer()
+        return
+    if key == "menu":
+        await cb.answer()
+        try:
+            await cb.message.edit_text(cg_menu_text(), reply_markup=cg_menu_kb(owner))
+        except Exception:
+            await cb.message.answer(cg_menu_text(), reply_markup=cg_menu_kb(owner))
+        return
+    if key not in CHAT_GAMES:
+        await cb.answer()
+        return
+    g = CHAT_GAMES[key]
+    if b == "pick":
+        await cb.answer()
+        txt = f"{g['emoji']} <b>{g['title']}</b>\n{g['rule']}\n\nВыбери ставку 👇"
+        try:
+            await cb.message.edit_text(txt, reply_markup=cg_bet_kb(key, owner))
+        except Exception:
+            await cb.message.answer(txt, reply_markup=cg_bet_kb(key, owner))
+        return
+    bet = await cg_parse_bet(owner, "все" if b == "all" else b)
+    if bet is None:
+        await cb.answer(CG_FAIL["funds"], show_alert=True)
+        return
+    st = await cg_play(cb.message.chat.id, owner, cb.from_user, key, bet, cb.message.chat.type == "private")
+    if st != "ok":
+        await cb.answer(CG_FAIL[st], show_alert=True)
+        return
+    await cb.answer("Бросаю…")
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+
+@dp.errors()
+async def on_error(event: types.ErrorEvent):
+    log.error("Ошибка обработчика: %r", event.exception, exc_info=event.exception)
+    cbq = getattr(event.update, "callback_query", None)
+    if cbq:
+        try:
+            await cbq.answer("Ошибка, попробуй ещё раз")
+        except Exception:
+            pass
+    return True
+
+
 # ---------- команды бота ----------
 USER_COMMANDS = [
     BotCommand(command="start", description="🏠 Главное меню"),
     BotCommand(command="balance", description="🪙 Мой баланс"),
     BotCommand(command="daily", description="🎁 Ежедневный бонус"),
     BotCommand(command="top", description="🏆 Таблица лидеров"),
+    BotCommand(command="games", description="🎮 Игры в чате"),
+    BotCommand(command="foot", description="⚽ Футбол: /foot 100"),
+    BotCommand(command="basket", description="🏀 Баскетбол: /basket 100"),
+    BotCommand(command="dice", description="🎲 Кубик: /dice 100"),
+    BotCommand(command="dart", description="🎯 Дартс: /dart 100"),
+    BotCommand(command="bowl", description="🎳 Боулинг: /bowl 100"),
+    BotCommand(command="slot", description="🎰 Слоты: /slot 100"),
     BotCommand(command="promo", description="🎟 Активировать промокод"),
     BotCommand(command="profile", description="👤 Мой профиль"),
     BotCommand(command="invite", description="🤝 Пригласить друга (+500)"),
@@ -1144,7 +1428,11 @@ async def set_admin_commands(uid: int):
     try:
         await bot.set_my_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=uid))
     except Exception as e:
-        log.warning("admin commands %s: %s", uid, e)
+        if "SCOPE_UNSUPPORTED" in str(e):
+            cmd_set_ts[uid] = now + 10 ** 9          # этот сервер Bot API так не умеет: больше не пробуем
+            log.info("Личные команды админа не поддерживаются сервером Bot API, пропускаю")
+        else:
+            log.warning("admin commands %s: %s", uid, e)
 
 
 MEDALS = ["🥇", "🥈", "🥉"]
@@ -1212,7 +1500,7 @@ async def ref_text(uid: int) -> str:
 
 
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
-             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID")
+             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID\n\n🎮 <b>Игры в чате</b>\n/games — все игры\n/foot 100 — футбол ⚽\n/basket 100 — баскетбол 🏀\n/dice, /dart, /bowl, /slot — кубик, дартс, боулинг, слоты\nСтавка: число, 1к, или «все». Можно писать и словами: «фут 100»")
 ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
               "/setbal ID сумма — установить баланс\n/user ID — профиль игрока\n/ban ID [минут] — бан (0 — навсегда)\n"
               "/unban ID — разбан\n/reset ID — сбросить игрока\n/msg ID текст — написать игроку\n"
@@ -1294,15 +1582,17 @@ async def show_screen(cb: types.CallbackQuery, text: str, kb: InlineKeyboardMark
 @router.callback_query(F.data.startswith("m:"))
 async def menu_callbacks(cb: types.CallbackQuery):
     uid, what = cb.from_user.id, cb.data[2:]
+    try:
+        await cb.answer()          # сразу убираем «часики» на кнопке, дальше можно не торопиться
+    except Exception:
+        pass
     if not cb.message:
-        await cb.answer()
         return
     if what == "web":
         link = await make_web_link(uid)
         await cb.message.answer("🌐 <b>Вход из браузера</b>\nСсылка одноразовая, действует 10 минут. "
                                 "Никому её не отправляй: по ней заходят в твой аккаунт.\n\n" + html.escape(link),
                                 disable_web_page_preview=True)
-        await cb.answer()
         return
     if what == "home":
         text, kb = await home_text(uid, cb.from_user.first_name), main_menu_kb(uid)
@@ -1317,9 +1607,7 @@ async def menu_callbacks(cb: types.CallbackQuery):
     elif what == "help":
         text, kb = USER_HELP + (ADMIN_HELP if is_admin(uid) else ""), screen_kb(uid)
     else:
-        await cb.answer()
         return
-    await cb.answer()
     await show_screen(cb, text, kb)
 
 
@@ -1843,9 +2131,26 @@ async def api_mines_cashout(uid: int, body: dict):
 
 
 async def api_top(uid: int, body: dict):
-    rows = await get_top(10)
-    return {"top": [{"name": f"@{r['username']}" if r["username"] else f"ID {display_id(r['user_id'])}",
-                     "balance": r["balance"], "me": r["user_id"] == uid} for r in rows]}
+    rows = await get_top(20)
+    top = [{"rank": i + 1,
+            "name": f"@{r['username']}" if r["username"] else f"ID {display_id(r['user_id'])}",
+            "balance": r["balance"], "me": r["user_id"] == uid} for i, r in enumerate(rows)]
+    me = next((t for t in top if t["me"]), None)
+    total = 0
+    if me is None:
+        # игрока нет в первой двадцатке: считаем его настоящее место
+        async with db_pool.acquire() as c:
+            row = await c.fetchrow("SELECT username, balance, spent FROM users WHERE user_id=$1", uid)
+            if row and row["balance"] > 0 and row["spent"] > 0:
+                ahead = await c.fetchval(
+                    "SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0 "
+                    "AND (balance>$1 OR (balance=$1 AND user_id<$2))", row["balance"], uid)
+                me = {"rank": int(ahead) + 1,
+                      "name": f"@{row['username']}" if row["username"] else f"ID {display_id(uid)}",
+                      "balance": row["balance"], "me": True}
+    async with db_pool.acquire() as c:
+        total = int(await c.fetchval("SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0") or 0)
+    return {"top": top, "me": me, "total": total}
 
 
 async def api_promo(uid: int, body: dict):
@@ -2101,67 +2406,4 @@ def build_web_app() -> web.Application:
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
-                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
-        app.router.add_post(f"/api/{name}", api_route(fn))
-    for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
-                     ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
-                     ("unban", adm_unban), ("broadcast", adm_broadcast),
-                     ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
-                     ("promo_delete", adm_promo_delete), ("wipe", adm_wipe), ("setbal", adm_setbal),
-                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs)):
-        app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
-    return app
-
-
-async def start_web_server():
-    runner = web.AppRunner(build_web_app())
-    await runner.setup()
-    port = int(os.environ.get("PORT", 8080))
-    await web.TCPSite(runner, "0.0.0.0", port).start()
-    log.info(f"Web server started on port {port}")
-
-
-async def keepalive():
-    """Не даём бесплатному хостингу усыпить сервис — главная причина «лагов» после простоя."""
-    if not WEBAPP_URL:
-        return
-    while True:
-        await asyncio.sleep(240)
-        try:
-            async with aiohttp.ClientSession() as s:
-                await s.get(WEBAPP_URL + "/healthcheck", timeout=aiohttp.ClientTimeout(total=10))
-        except Exception:
-            pass
-
-
-async def main():
-    global bot_username
-    await start_web_server()
-    log.info("Подключение к БД...")
-    await init_db()
-    log.info("Бот запущен!")
-    if not os.environ.get("ADMIN_KEY"):
-        log.info("ADMIN_KEY не задан, временный ключ: %s (задай ADMIN_KEY на Render)", ADMIN_KEY)
-    spawn(keepalive())
-    spawn(setup_commands())
-    try:
-        bot_username = (await bot.get_me()).username
-    except Exception as e:
-        log.warning(f"get_me: {e}")
-    if WEBAPP_URL:
-        try:
-            await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL)))
-        except Exception as e:
-            log.warning(f"Не удалось поставить кнопку меню: {e}")
-    else:
-        log.warning("WEBAPP_URL не задан — кнопка мини-аппа в боте не показывается")
-    try:
-        await dp.start_polling(bot)
-    finally:
-        await bot.session.close()
-        await db_pool.close()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+                     ("mine
