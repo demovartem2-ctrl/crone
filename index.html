@@ -383,9 +383,11 @@ header,nav{box-shadow:0 0 calc(var(--sh)*.3px) rgba(0,0,0,calc(var(--sh)/100*.7)
   function show(m) {
     var b = document.getElementById('boot'); if (!b || window.__booted) return;
     b.style.display = 'grid';
-    b.innerHTML = '<div><p>' + m + '</p><button class="btn g" style="margin-top:16px" onclick="location.reload()">Обновить</button></div>';
+    b.innerHTML = '<div><p>' + m + '</p><button class="btn g" style="margin-top:16px" onclick="location.reload()">Обновить</button><p class="dg" style="font-size:11px;opacity:.6;margin-top:14px;max-width:320px;word-break:break-word"></p></div>';
+    try { b.querySelector('.dg').textContent = window.diagText ? window.diagText() : ''; } catch (e) {}
   }
   window.addEventListener('error', function (e) { show('Ошибка загрузки: ' + ((e && e.message) || '')); });
+  window.addEventListener('unhandledrejection', function (e) { var r = e && e.reason; window.__lastErr = String((r && r.message) || r || ''); });
   setTimeout(function () { show('Сервер долго отвечает. Нажми «Обновить».'); }, 14000);
 })();
 </script>
@@ -411,6 +413,11 @@ function readInit() {
 let INIT = readInit();
 let SESS = ''; try { SESS = localStorage.getItem('sess') || ''; } catch (e) {}
 const $ = s => document.querySelector(s);
+const DIAG = {st: 'старт', t0: Date.now(), err: ''};
+window.diagText = () => {
+  const keys = (location.hash || '').slice(1).split('&').map(x => x.split('=')[0]).filter(Boolean).join(',');
+  return `этап: ${DIAG.st} · initData: ${INIT ? 'есть' : 'нет'} · hash: ${keys || '-'} · скрипт Telegram: ${window.Telegram ? 'да' : 'нет'} · ${Math.round((Date.now() - DIAG.t0) / 1000)} с${DIAG.err || window.__lastErr ? ' · ошибка: ' + (DIAG.err || window.__lastErr) : ''}`;
+};
 const fmt = n => Number(n).toLocaleString('ru-RU').replace(/ /g, ' ');
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -433,6 +440,7 @@ async function api(path, body = {}, tries) {
   }
 }
 async function api1(path, body = {}) {
+  DIAG.st = 'запрос ' + path;
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 25000);
   let r, d = {};
   try {
@@ -1199,11 +1207,4 @@ function vFish() {
       const bob = $('#bob'), ln = $('#line');
       bob.animate([{transform: 'translateY(-40px)'}, {transform: 'translateY(0)'}], {duration: 450, easing: 'ease-in'});
       tone(300, .15, 'triangle', .05);
-      setTimeout(() => { const b = $('#bob'); if (!b) return; const [bx, by] = ctr(b); sparks(bx, by, 18, ['#8fd3ff', '#fff', '#3b82f6'], {sp: 4, up: 2.5, life: 28}); const pd = $('#pond'); pd.classList.remove('go'); void pd.offsetWidth; pd.classList.add('go'); tone(220, .12, 'sine', .04); }, 430);
-      const r = await rp;
-      await sleep(500);
-      for (let i = 0; i < 4; i++) { await bob.animate([{transform: 'translateY(0)'}, {transform: 'translateY(14px)'}, {transform: 'translateY(0)'}], {duration: 260}).finished; tone(260, .06, 'sine', .04); }
-      const f = FISHES[r.fish], boot = r.fish === 0 || r.fish === 1;
-      $('#catch').innerHTML = `<i class="cf">${smiley(r.mult >= 3 ? 'joy' : r.mult >= 1 ? 'smile' : 'sad')}</i>` + fishSVG(f[1], r.fish === 0) + `<b>${f[0]}</b><span>x${r.mult}</span>`;
-      $('#catch').classList.add('on');
-      const sv = $('#catch svg:not(.x)'); const fsv = $('#catch > svg'); fsv && fsv.animate([{transform: 'translateY(46px) rotate(-35deg) scale(.6)'}, {transform: 'translateY(-16px) rotate(8deg) scale(1.1)'}, {transform: 'none'}], {duration: 620, easing: 'ease-out'
+      setTimeout(() => { const b = $('#bob'); if (!b) return; const [bx, by] = ctr(b); sparks(bx, by, 18, ['#8fd3ff', '#fff', '#3b82f6'], {sp: 4, up: 2.5, life: 28}); const pd = $('#pond'); pd.classList.remove('go'); void pd.offsetWidth; pd.classList.add('go'); 
