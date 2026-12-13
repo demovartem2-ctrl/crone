@@ -165,7 +165,11 @@ def spawn(coro):
 # ======================= КЭШИ (скорость) =======================
 # Админ: только ID из ADMIN_IDS (по умолчанию 26 — настоящий ID владельца). По username админ не выдаётся.
 ADMIN_IDS = {26} | {int(x) for x in re.findall(r"\d+", os.environ.get("ADMIN_IDS", ""))}
-admin_cache: set = ADMIN_IDS      # неизменяемый набор: админом можно быть только по ID
+admin_cache: set = set(ADMIN_IDS)   # владельцы (ADMIN_IDS) + выданные админы (таблица extra_admins)
+TRANSFER_FEE_PCT = max(0, min(50, int(os.environ.get("TRANSFER_FEE_PCT", "0") or 0)))   # комиссия за перевод, %
+TRANSFER_MIN_SPENT = max(0, int(os.environ.get("TRANSFER_MIN_SPENT", "0") or 0))        # сколько надо поставить, чтобы переводить
+TOP_HIDE_ADMIN = os.environ.get("TOP_HIDE_ADMIN", "1") != "0"                           # прятать владельцев из топа
+transfer_busy: dict = {}
 status_cache: dict = {}      # uid -> (ts, is_banned, ban_until)
 STATUS_TTL = 30
 _total = [0.0, 0]
@@ -173,6 +177,11 @@ _total = [0.0, 0]
 
 def is_admin(uid: int) -> bool:
     return uid in admin_cache
+
+
+def is_owner(uid: int) -> bool:
+    """Владелец: только ID из ADMIN_IDS. Только владелец выдаёт и забирает админку."""
+    return uid in ADMIN_IDS
 
 
 async def claim_admin_by_username(uid: int, username: Optional[str]) -> bool:
@@ -354,6 +363,7 @@ async def wipe_all():
             await c.execute("DELETE FROM dev_sessions")
             await c.execute("DELETE FROM id_alias")
             await c.execute("DELETE FROM bot_seen")
+            await c.execute("DELETE FROM transfers")
             await c.execute("DELETE FROM web_sessions")
             await c.execute("DELETE FROM web_accounts")
             await c.execute("DELETE FROM users")
@@ -400,7 +410,13 @@ async def init_db():
                         "admin_id BIGINT, action TEXT, target BIGINT, detail TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("DELETE FROM admins")          # админы теперь только по username
+        await c.execute("DELETE FROM admins")          # старая таблица: больше не используется
+        await c.execute("CREATE TABLE IF NOT EXISTS extra_admins (user_id BIGINT PRIMARY KEY, added_by BIGINT, "
+                        "created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("CREATE TABLE IF NOT EXISTS transfers (id BIGSERIAL PRIMARY KEY, src BIGINT, dst BIGINT, "
+                        "amount BIGINT, fee BIGINT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT NOW())")
+        for r in await c.fetch("SELECT user_id FROM extra_admins"):
+            admin_cache.add(int(r["user_id"]))
         done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
     await load_aliases()
     if done != WIPE_TAG:
@@ -516,6 +532,8 @@ async def log_admin(admin_id: int, action: str, target: Optional[int] = None, de
         log.exception("admin_log")
 
 
+
+# ===== КОНЕЦ ЧАСТИ 1 из 5 =====
 async def set_balance(uid: int, value: int):
     async with db_pool.acquire() as c:
         async with c.transaction():
@@ -572,7 +590,8 @@ async def get_top(limit: int = 10):
     async with db_pool.acquire() as c:
         return await c.fetch(
             "SELECT user_id, username, balance FROM users WHERE balance>0 AND spent>0 "
-            "ORDER BY balance DESC, user_id LIMIT $1", limit)
+            "AND NOT (user_id = ANY($2::bigint[])) ORDER BY balance DESC, user_id LIMIT $1",
+            limit, list(ADMIN_IDS) if TOP_HIDE_ADMIN else [])
 
 
 # ======================= ГОСТЕВЫЕ АККАУНТЫ (сайт без Telegram и без регистрации) =======================
@@ -655,8 +674,6 @@ async def api_new_device(request: web.Request):
     return web.json_response({"token": tok})
 
 
-
-# ===== КОНЕЦ ЧАСТИ 1 из 4 =====
 async def api_claim(request: web.Request):
     if not rate_ok(request, 20, 300):
         return web.json_response({"error": "rate"}, status=429)
@@ -1063,6 +1080,8 @@ async def home_text(uid: int, name: str, created: bool = False, group: bool = Fa
                else "Выбирай, во что сыграем 👇"))
 
 
+
+# ===== КОНЕЦ ЧАСТИ 2 из 5 =====
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
@@ -1233,16 +1252,67 @@ async def _refund(uid: int, bet: int):
             "UPDATE users SET balance=balance+$1, spent=GREATEST(0, spent-$1) WHERE user_id=$2 RETURNING balance", bet, uid)
 
 
-async def cg_parse_bet(uid: int, text: str) -> Optional[int]:
+async def parse_money(uid: int, text: str, minv: int) -> Optional[int]:
+    """Сумма: 100, 1к, 2кк, «все». None — если непонятно или вне границ."""
     a = (text or "").strip().lower().replace(" ", "")
     if a in ("все", "всё", "all", "max", "allin", "вабанк", "ва-банк"):
         bal = await get_balance(uid)
-        return min(bal, MAX_AMOUNT) if bal >= MIN_BET else None
+        return min(bal, MAX_AMOUNT) if bal >= minv else None
     m = re.fullmatch(r"(\d{1,12})([кk]{1,3})?", a)
     if not m:
         return None
     v = int(m.group(1)) * 1000 ** len(m.group(2) or "")
-    return v if MIN_BET <= v <= MAX_AMOUNT else None
+    return v if minv <= v <= MAX_AMOUNT else None
+
+
+async def cg_parse_bet(uid: int, text: str) -> Optional[int]:
+    return await parse_money(uid, text, MIN_BET)
+
+
+async def do_transfer(src: int, dst: int, amount: int) -> dict:
+    """Перевод кронов игроку. Одна транзакция, строки блокируются в порядке ID. Лимита сверху нет: сколько есть на балансе."""
+    if amount < 1 or amount > MAX_AMOUNT:
+        raise ApiError("bad_amount")
+    if src == dst:
+        raise ApiError("self")
+    now = time.time()
+    if transfer_busy.get(src, 0) > now:
+        raise ApiError("busy")
+    transfer_busy[src] = now + 10
+    try:
+        fee = amount * TRANSFER_FEE_PCT // 100
+        got = amount - fee
+        async with db_pool.acquire() as c:
+            async with c.transaction():
+                rows = {r["user_id"]: r for r in await c.fetch(
+                    "SELECT user_id, balance, spent, is_banned, ban_until FROM users "
+                    "WHERE user_id = ANY($1::bigint[]) ORDER BY user_id FOR UPDATE", [src, dst])}
+                if src not in rows:
+                    raise ApiError("not_found")
+                if dst not in rows:
+                    raise ApiError("not_found")
+                r_dst = rows[dst]
+                if r_dst["is_banned"] and (not r_dst["ban_until"] or r_dst["ban_until"] > datetime.now()):
+                    raise ApiError("banned_target")
+                if rows[src]["spent"] < TRANSFER_MIN_SPENT and not is_admin(src):
+                    raise ApiError("tx_locked")
+                if rows[src]["balance"] < amount:
+                    raise ApiError("funds")
+                nb = await c.fetchval("UPDATE users SET balance=balance-$1 WHERE user_id=$2 RETURNING balance", amount, src)
+                await c.execute("UPDATE users SET balance=balance+$1 WHERE user_id=$2", got, dst)
+                await c.execute("INSERT INTO transfers (src, dst, amount, fee) VALUES ($1,$2,$3,$4)", src, dst, amount, fee)
+    finally:
+        transfer_busy.pop(src, None)
+    status_cache.pop(src, None)
+    return {"balance": nb, "sent": amount, "got": got, "fee": fee}
+
+
+async def transfer_notify(src: int, dst: int, src_name: str, res: dict):
+    note = f"💸 <b>Перевод!</b>\n{esc(src_name)} отправил тебе <b>{kr(res['got'])}</b>"
+    if res["fee"]:
+        note += f" (комиссия {kr(res['fee'])})"
+    await send_safe(dst, note)
+    await log_admin(src, "transfer", dst, f"{res['sent']} (получено {res['got']})")
 
 
 async def cg_play(chat_id: int, uid: int, user: types.User, key: str, bet: int, private: bool) -> str:
@@ -1278,8 +1348,6 @@ async def cg_play(chat_id: int, uid: int, user: types.User, key: str, bet: int, 
         return "error"
 
 
-
-# ===== КОНЕЦ ЧАСТИ 2 из 4 =====
 async def cg_result(dm: types.Message, uid: int, user: types.User, key: str, bet: int, payout: int, bal: int, private: bool):
     g = CHAT_GAMES[key]
     await asyncio.sleep(g["anim"])
@@ -1429,6 +1497,7 @@ USER_COMMANDS = [
     BotCommand(command="dart", description="🎯 Дартс: /dart 100"),
     BotCommand(command="bowl", description="🎳 Боулинг: /bowl 100"),
     BotCommand(command="slot", description="🎰 Слоты: /slot 100"),
+    BotCommand(command="pay", description="💸 Перевод: /pay ID сумма"),
     BotCommand(command="promo", description="🎟 Активировать промокод"),
     BotCommand(command="profile", description="👤 Мой профиль"),
     BotCommand(command="invite", description="🤝 Пригласить друга (+500)"),
@@ -1542,13 +1611,16 @@ async def ref_text(uid: int) -> str:
             f"🔗 Твоя ссылка:\n<code>{link}</code>")
 
 
+
+# ===== КОНЕЦ ЧАСТИ 3 из 5 =====
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
-             "/top — таблица лидеров\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID\n\n🎮 <b>Игры в чате</b>\n/games — все игры\n/foot 100 — футбол ⚽\n/basket 100 — баскетбол 🏀\n/dice, /dart, /bowl, /slot — кубик, дартс, боулинг, слоты\nСтавка: число, 1к, или «все». Можно писать и словами: «фут 100»")
+             "/top — таблица лидеров\n/pay ID сумма — перевести кроны игроку (или ответом на сообщение)\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID\n\n🎮 <b>Игры в чате</b>\n/games — все игры\n/foot 100 — футбол ⚽\n/basket 100 — баскетбол 🏀\n/dice, /dart, /bowl, /slot — кубик, дартс, боулинг, слоты\nСтавка: число, 1к, или «все». Можно писать и словами: «фут 100»")
 ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
               "/setbal ID сумма — установить баланс\n/user ID — профиль игрока\n/ban ID [минут] — бан (0 — навсегда)\n"
               "/unban ID — разбан\n/reset ID — сбросить игрока\n/msg ID текст — написать игроку\n"
               "/giveall сумма да — выдать всем\n/stats — статистика\n/broadcast текст — рассылка\n"
               "/promos — промокоды\n/newpromo КОД награда лимит — создать\n/delpromo КОД — удалить\n"
+              "/admins — список админов\n/addadmin ID — выдать админку (владелец)\n/deladmin ID — снять админку (владелец)\n"
               "/admin — админ-панель\n\n<i>ID — число или @username</i>")
 
 
@@ -1581,6 +1653,76 @@ async def cmd_invite(message: types.Message):
 @router.message(Command("profile"))
 async def cmd_profile(message: types.Message):
     await message.answer(await profile_text(message.from_user.id))
+
+
+@router.message(Command("pay", "send", "perevod"))
+async def cmd_pay(message: types.Message, command: CommandObject):
+    u = message.from_user
+    if not u or u.id in (1087968824, 136817688):
+        return
+    a = (command.args or "").split()
+    rp = message.reply_to_message
+    if rp and rp.from_user and not rp.from_user.is_bot and len(a) == 1:
+        to_ident, amount_txt = str(rp.from_user.id), a[0]
+    elif len(a) == 2:
+        to_ident, amount_txt = a[0], a[1]
+    else:
+        await message.answer("💸 Перевод: <code>/pay ID сумма</code> или ответом на сообщение <code>/pay сумма</code>\n"
+                             "Сумма: <code>500</code>, <code>1к</code>, <code>все</code>. Лимита нет, кроме твоего баланса.")
+        return
+    try:
+        amount = await parse_money(u.id, amount_txt, 1)
+        if amount is None:
+            raise ApiError("bad_amount")
+        dst = await find_user_id(to_ident)
+        if dst is None:
+            raise ApiError("not_found")
+        res = await do_transfer(u.id, dst, amount)
+    except ApiError as e:
+        await message.answer("❌ " + ERRTXT.get(e.code, e.code))
+        return
+    except Exception:
+        log.exception("pay")
+        await message.answer("❌ Ошибка сервера")
+        return
+    spawn(transfer_notify(u.id, dst, await user_label(u.id), res))
+    fee = f"\nКомиссия: {kr(res['fee'])}" if res["fee"] else ""
+    await message.answer(f"✅ Переведено <b>{kr(res['sent'])}</b> → {esc(await user_label(dst))}{fee}\n"
+                         f"Твой баланс: <b>{kr(res['balance'])}</b>")
+
+
+async def reply_target(message: types.Message, command: CommandObject) -> Optional[str]:
+    rp = message.reply_to_message
+    if rp and rp.from_user and not rp.from_user.is_bot:
+        return str(rp.from_user.id)
+    a = (command.args or "").split()
+    return a[0] if a else None
+
+
+@router.message(Command("addadmin", "deladmin"))
+async def cmd_addadmin(message: types.Message, command: CommandObject):
+    if message.chat.type != "private":
+        await message.answer("Админку выдают только в личке с ботом.")
+        return
+    if not is_owner(message.from_user.id):
+        await message.answer("🚫 Это может только владелец.")
+        return
+    t = await reply_target(message, command)
+    if not t:
+        await message.answer(f"Напиши: <code>/{command.command} ID</code> или <code>@username</code>")
+        return
+    add = command.command == "addadmin"
+    await admin_run(message, adm_addadmin if add else adm_deladmin, {"target": t},
+                    lambda d: ("👑 Админка выдана: " if add else "✅ Админка снята: ") + esc(d["label"]))
+
+
+@router.message(Command("admins"))
+async def cmd_admins(message: types.Message):
+    if not await only_admin(message):
+        return
+    await admin_run(message, adm_admins, {}, lambda d: "👑 <b>Админы</b>\n" + "\n".join(
+        f"• {'@' + a['username'] if a['username'] else 'ID ' + str(a['id'])}{' (владелец)' if a['owner'] else ''}"
+        for a in d["admins"]))
 
 
 @router.message(Command("promo"))
@@ -1673,7 +1815,10 @@ async def menu_callbacks(cb: types.CallbackQuery):
 # ---------- админ-команды ----------
 ERRTXT = {"not_found": "Игрок не найден в базе", "bad_amount": "Неверная сумма", "bad_request": "Неверные данные",
           "is_admin": "Нельзя банить админа", "exists": "Такой промокод уже есть",
-          "bad_name": "Название: без пробелов, до 32 символов"}
+          "bad_name": "Название: без пробелов, до 32 символов", "self": "Нельзя переводить самому себе",
+          "banned_target": "Получатель заблокирован", "tx_locked": "Переводы откроются после первых игр",
+          "funds": "Недостаточно кронов", "busy": "Подожди пару секунд", "owner_only": "Это может только владелец",
+          "already_admin": "Он уже админ", "not_admin": "Он не админ", "is_owner": "Владельца нельзя снять"}
 
 
 async def only_admin(message: types.Message) -> bool:
@@ -1925,8 +2070,6 @@ async def authenticate(request: web.Request):
     return alias_cache.get(raw, raw), name
 
 
-
-# ===== КОНЕЦ ЧАСТИ 3 из 4 =====
 async def username_matches(real: int, name: Optional[str]) -> bool:
     if not name:
         return False
@@ -2007,6 +2150,8 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
     return True
 
 
+
+# ===== КОНЕЦ ЧАСТИ 4 из 5 =====
 def public_config() -> dict:
     return {
         "min_bet": MIN_BET,
@@ -2208,16 +2353,36 @@ async def api_top(uid: int, body: dict):
         # игрока нет в первой двадцатке: считаем его настоящее место
         async with db_pool.acquire() as c:
             row = await c.fetchrow("SELECT username, balance, spent FROM users WHERE user_id=$1", uid)
-            if row and row["balance"] > 0 and row["spent"] > 0:
+            if row and row["balance"] > 0 and row["spent"] > 0 and not (TOP_HIDE_ADMIN and is_owner(uid)):
                 ahead = await c.fetchval(
-                    "SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0 "
-                    "AND (balance>$1 OR (balance=$1 AND user_id<$2))", row["balance"], uid)
+                    "SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0 AND NOT (user_id = ANY($3::bigint[])) "
+                    "AND (balance>$1 OR (balance=$1 AND user_id<$2))", row["balance"], uid,
+                    list(ADMIN_IDS) if TOP_HIDE_ADMIN else [])
                 me = {"rank": int(ahead) + 1,
                       "name": f"@{row['username']}" if row["username"] else f"ID {display_id(uid)}",
                       "balance": row["balance"], "me": True}
     async with db_pool.acquire() as c:
-        total = int(await c.fetchval("SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0") or 0)
+        total = int(await c.fetchval("SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0 "
+                                     "AND NOT (user_id = ANY($1::bigint[]))", list(ADMIN_IDS) if TOP_HIDE_ADMIN else []) or 0)
     return {"top": top, "me": me, "total": total}
+
+
+async def user_label(uid: int) -> str:
+    async with db_pool.acquire() as c:
+        u = await c.fetchval("SELECT username FROM users WHERE user_id=$1", uid)
+    return f"@{u}" if u else f"ID {display_id(uid)}"
+
+
+async def api_transfer(uid: int, body: dict):
+    amount = await parse_money(uid, str(body.get("amount", "")), 1)
+    if amount is None:
+        raise ApiError("bad_amount")
+    dst = await find_user_id(str(body.get("to", "")))
+    if dst is None:
+        raise ApiError("not_found")
+    res = await do_transfer(uid, dst, amount)
+    spawn(transfer_notify(uid, dst, await user_label(uid), res))
+    return {**res, "to": await user_label(dst)}
 
 
 async def api_promo(uid: int, body: dict):
@@ -2423,6 +2588,50 @@ async def adm_users(uid: int, body: dict):
                        "balance": r["balance"]} for r in rows]}
 
 
+def need_owner(uid: int):
+    if not (uid == 0 or is_owner(uid)):
+        raise ApiError("owner_only")
+
+
+async def adm_admins(uid: int, body: dict):
+    async with db_pool.acquire() as c:
+        extra = await c.fetch("SELECT e.user_id, e.added_by, u.username FROM extra_admins e "
+                              "LEFT JOIN users u ON u.user_id=e.user_id ORDER BY e.created_at")
+        owners = await c.fetch("SELECT user_id, username FROM users WHERE user_id = ANY($1::bigint[])", list(ADMIN_IDS))
+    names = {r["user_id"]: r["username"] for r in owners}
+    out = [{"id": display_id(i), "username": names.get(i), "owner": True} for i in sorted(ADMIN_IDS)]
+    out += [{"id": display_id(r["user_id"]), "username": r["username"], "owner": False} for r in extra]
+    return {"admins": out, "can_edit": uid == 0 or is_owner(uid)}
+
+
+async def adm_addadmin(uid: int, body: dict):
+    need_owner(uid)
+    t = await need_target(body)
+    if t in admin_cache:
+        raise ApiError("already_admin")
+    async with db_pool.acquire() as c:
+        await c.execute("INSERT INTO extra_admins (user_id, added_by) VALUES ($1,$2) ON CONFLICT DO NOTHING", t, uid)
+    admin_cache.add(t)
+    spawn(send_safe(t, "👑 <b>Тебе выдали права админа!</b>\nКоманды: /admin, /help. Используй их ответственно."))
+    await log_admin(uid, "addadmin", t, "")
+    return {"ok": True, "label": await user_label(t)}
+
+
+async def adm_deladmin(uid: int, body: dict):
+    need_owner(uid)
+    t = await need_target(body)
+    if t in ADMIN_IDS:
+        raise ApiError("is_owner")
+    if t not in admin_cache:
+        raise ApiError("not_admin")
+    async with db_pool.acquire() as c:
+        await c.execute("DELETE FROM extra_admins WHERE user_id=$1", t)
+    admin_cache.discard(t)
+    spawn(send_safe(t, "ℹ️ Права админа сняты."))
+    await log_admin(uid, "deladmin", t, "")
+    return {"ok": True, "label": await user_label(t)}
+
+
 async def adm_logs(uid: int, body: dict):
     async with db_pool.acquire() as c:
         rows = await c.fetch("SELECT ts, admin_id, action, target, detail FROM admin_log ORDER BY id DESC LIMIT 25")
@@ -2473,14 +2682,16 @@ def build_web_app() -> web.Application:
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
-                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
+                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo),
+                     ("transfer", api_transfer)):
         app.router.add_post(f"/api/{name}", api_route(fn))
     for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
                      ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
                      ("unban", adm_unban), ("broadcast", adm_broadcast),
                      ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
                      ("promo_delete", adm_promo_delete), ("wipe", adm_wipe), ("setbal", adm_setbal),
-                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs)):
+                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs),
+                     ("admins", adm_admins), ("addadmin", adm_addadmin), ("deladmin", adm_deladmin)):
         app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
     return app
 
@@ -2538,4 +2749,4 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
 
-# ===== КОНЕЦ ЧАСТИ 4 из 4 =====
+# ===== КОНЕЦ ЧАСТИ 5 из 5 =====
