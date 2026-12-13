@@ -428,6 +428,8 @@ const ERR = {
   banned: 'Аккаунт заблокирован', auth: 'Открой игру через Telegram', forbidden: 'Нет доступа',
   link: 'Ссылка устарела. Получи новую в боте: кнопка «Открыть в браузере» или /web',
   limit: 'С этой сети создано слишком много новых аккаунтов. Попробуй позже.',
+  self: 'Нельзя переводить самому себе', not_found: 'Игрок не найден. Он должен хотя бы раз зайти в бота', bad_amount: 'Неверная сумма',
+  banned_target: 'Получатель заблокирован', tx_locked: 'Переводы откроются после первых игр', busy: 'Подожди пару секунд',
   rate: 'Слишком часто, подожди немного', server: 'Ошибка сервера, попробуй ещё раз', net: 'Нет связи с сервером'
 };
 
@@ -899,6 +901,9 @@ function vProfile() {
     <p class="note" style="margin:10px 0 0">Достижения и статистика хранятся на этом устройстве.</p></div>
   <div class="card"><div class="lbl"><span>Промокод</span></div>
     <div class="row"><input class="inp" id="pc" autocapitalize="characters" autocomplete="off" placeholder="Введи код"><button class="btn g" style="width:auto" id="pgo">OK</button></div></div>
+  <div class="card"><div class="lbl"><span>Перевод игроку</span><span>без лимита</span></div>
+    <div class="row" style="margin-bottom:8px"><input class="inp" id="txto" autocomplete="off" placeholder="ID или @username"></div>
+    <div class="row"><input class="inp" id="txam" inputmode="numeric" autocomplete="off" placeholder="Сумма (500, 1к, все)"><button class="btn g" style="width:auto" id="txgo">Отправить</button></div></div>
   ${ref ? `<div class="card"><div class="lbl"><span>Приглашения</span><span>${ref.count} друзей</span></div>
     <p class="note" style="margin:0 0 10px">За каждого друга +${fmt(ref.bonus)} крон.</p>
     <button class="btn" id="rcp">Копировать ссылку</button></div>` : ''}
@@ -924,6 +929,15 @@ function vProfile() {
   if (ref) $('#rcp').onclick = () => copy(ref.link);
   $('#snd').onclick = e => { SND = !SND; try { localStorage.setItem('snd', SND ? '1' : '0'); } catch (x) {} e.target.textContent = SND ? 'Включён' : 'Выключен'; sfx.click(); };
   const a = $('#adm'); if (a) a.onclick = () => { location.href = '/admin' + location.search + location.hash; };
+  $('#txgo').onclick = () => guard(async () => {
+    const to = $('#txto').value.trim(), amount = $('#txam').value.trim();
+    if (!to) return toast('Укажи, кому');
+    if (!amount) return toast('Введи сумму');
+    const r = await api('transfer', {to, amount});
+    setBal(r.balance); sfx.win();
+    toast('Отправлено ' + fmt(r.got) + ' → ' + r.to + (r.fee ? ' (комиссия ' + fmt(r.fee) + ')' : ''));
+    $('#txam').value = '';
+  });
   $('#pgo').onclick = () => guard(async () => {
     const code = $('#pc').value.trim(); if (!code) return toast('Введи код');
     const r = await api('promo', {code});
@@ -1195,7 +1209,7 @@ function vFish() {
     <path d="M0 110q37-10 75 0t75 0 75 0 75 0" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="2"/>
     <circle class="bub" cx="48" cy="176" r="4"/><circle class="bub" cx="248" cy="182" r="3" style="animation-delay:1.3s"/><circle class="bub" cx="206" cy="170" r="5" style="animation-delay:2.4s"/><circle class="bub" cx="92" cy="186" r="3" style="animation-delay:3s"/>
     <ellipse class="rp" cx="150" cy="72" rx="40" ry="10"/><ellipse class="rp r2" cx="150" cy="72" rx="40" ry="10"/><ellipse class="rp r3" cx="150" cy="72" rx="40" ry="10"/>
-    <line x1="150" y1="0" x2="150" id="line" y2="70" stroke="#d7e3ec" stroke-width="1.5"/><g id="bob" style="transform:translateY(0)"><circle cx="150" cy="70" r="7" fill="#ff4d4d"/><path d="M143 70a7 7 0 0 1 14 0z" fill="#fff"/></g></svg>
+    <line x1="150" y1="0" x2="150" id="line" y2="70" stroke="#d7e3ec" stroke-width="1.5"/><g id="bob" style="transform:translateY(0)"><circle cx="150" cy="7" fill="#ff4d4d"/><path d="M143 70a7 7 0 0 1 14 0z" fill="#fff"/></g></svg>
     <div class="catch" id="catch"></div></div><div class="res" id="res" style="padding-top:6px"></div></div>` + betBox() +
     `<button class="btn g" id="play">${I.play}Забросить</button><div class="card" style="margin-top:12px"><div class="lbl"><span>Выплаты</span></div><div class="ptable">${tbl}</div></div>`;
   bindBet();
@@ -1207,7 +1221,7 @@ function vFish() {
       const bob = $('#bob'), ln = $('#line');
       bob.animate([{transform: 'translateY(-40px)'}, {transform: 'translateY(0)'}], {duration: 450, easing: 'ease-in'});
       tone(300, .15, 'triangle', .05);
-      setTimeout(() => { const b = $('#bob'); if (!b) return; const [bx, by] = ctr(b); sparks(bx, by, 18, ['#8fd3ff', '#fff', '#3b82f6'], {sp: 4, up: 2.5, life: 28}); const pd = $('#pond'); pd.classList.remove('go'); void pd.offsetWidth; pd.classList.add('go'); void pd.offsetWidth; pd.classList.add('go'); tone(220, .12, 'sine', .04); }, 430) 
+      setTimeout(() => { const b = $('#bob'); if (!b) return; const [bx, by] = ctr(b); sparks(bx, by, 18, ['#8fd3ff', '#fff', '#3b82f6'], {sp: 4, up: 2.5, life: 28}); const pd = $('#pond'); pd.classList.remove('go'); void pd.offsetWidth; pd.classList.add('go'); tone(220, .12, 'sine', .04); }, 430);
       const r = await rp;
       await sleep(500);
       for (let i = 0; i < 4; i++) { await bob.animate([{transform: 'translateY(0)'}, {transform: 'translateY(14px)'}, {transform: 'translateY(0)'}], {duration: 260}).finished; tone(260, .06, 'sine', .04); }
@@ -1366,4 +1380,3 @@ boot().catch(e => { DIAG.err = String((e && e.message) || e); fatal('Ошибк�
 </script>
 </body>
 </html>
-                 
