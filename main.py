@@ -1843,9 +1843,26 @@ async def api_mines_cashout(uid: int, body: dict):
 
 
 async def api_top(uid: int, body: dict):
-    rows = await get_top(10)
-    return {"top": [{"name": f"@{r['username']}" if r["username"] else f"ID {display_id(r['user_id'])}",
-                     "balance": r["balance"], "me": r["user_id"] == uid} for r in rows]}
+    rows = await get_top(20)
+    top = [{"rank": i + 1,
+            "name": f"@{r['username']}" if r["username"] else f"ID {display_id(r['user_id'])}",
+            "balance": r["balance"], "me": r["user_id"] == uid} for i, r in enumerate(rows)]
+    me = next((t for t in top if t["me"]), None)
+    total = 0
+    if me is None:
+        # игрока нет в первой двадцатке: считаем его настоящее место
+        async with db_pool.acquire() as c:
+            row = await c.fetchrow("SELECT username, balance, spent FROM users WHERE user_id=$1", uid)
+            if row and row["balance"] > 0 and row["spent"] > 0:
+                ahead = await c.fetchval(
+                    "SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0 "
+                    "AND (balance>$1 OR (balance=$1 AND user_id<$2))", row["balance"], uid)
+                me = {"rank": int(ahead) + 1,
+                      "name": f"@{row['username']}" if row["username"] else f"ID {display_id(uid)}",
+                      "balance": row["balance"], "me": True}
+    async with db_pool.acquire() as c:
+        total = int(await c.fetchval("SELECT COUNT(*) FROM users WHERE balance>0 AND spent>0") or 0)
+    return {"top": top, "me": me, "total": total}
 
 
 async def api_promo(uid: int, body: dict):
