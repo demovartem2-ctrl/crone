@@ -629,6 +629,8 @@ async def session_user(tok: str) -> Optional[int]:
     return u
 
 
+
+# ===== КОНЕЦ ЧАСТИ 1 из 4 =====
 async def api_new_device(request: web.Request):
     """Аккаунт для устройства без Telegram: создаётся при первом заходе, без форм и паролей.
     Секрет живёт только в этом браузере. Новые аккаунты ограничены по IP (ACC_PER_IP за 24 часа)."""
@@ -1244,6 +1246,8 @@ async def cg_play(chat_id: int, uid: int, user: types.User, key: str, bet: int, 
         return "error"
 
 
+
+# ===== КОНЕЦ ЧАСТИ 2 из 4 =====
 async def cg_result(dm: types.Message, uid: int, user: types.User, key: str, bet: int, payout: int, bal: int, private: bool):
     g = CHAT_GAMES[key]
     await asyncio.sleep(g["anim"])
@@ -1866,6 +1870,8 @@ async def authenticate(request: web.Request):
     return alias_cache.get(raw, raw), name
 
 
+
+# ===== КОНЕЦ ЧАСТИ 3 из 4 =====
 async def username_matches(real: int, name: Optional[str]) -> bool:
     if not name:
         return False
@@ -2406,4 +2412,69 @@ def build_web_app() -> web.Application:
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
-                     ("mine
+                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo)):
+        app.router.add_post(f"/api/{name}", api_route(fn))
+    for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
+                     ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
+                     ("unban", adm_unban), ("broadcast", adm_broadcast),
+                     ("promo_create", adm_promo_create), ("promo_list", adm_promo_list),
+                     ("promo_delete", adm_promo_delete), ("wipe", adm_wipe), ("setbal", adm_setbal),
+                     ("reset", adm_reset), ("pm", adm_pm), ("users", adm_users), ("logs", adm_logs)):
+        app.router.add_post(f"/api/admin/{name}", api_route(fn, admin=True))
+    return app
+
+
+async def start_web_server():
+    runner = web.AppRunner(build_web_app())
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    await web.TCPSite(runner, "0.0.0.0", port).start()
+    log.info(f"Web server started on port {port}")
+
+
+async def keepalive():
+    """Не даём бесплатному хостингу усыпить сервис — главная причина «лагов» после простоя."""
+    if not WEBAPP_URL:
+        return
+    while True:
+        await asyncio.sleep(240)
+        try:
+            async with aiohttp.ClientSession() as s:
+                await s.get(WEBAPP_URL + "/healthcheck", timeout=aiohttp.ClientTimeout(total=10))
+        except Exception:
+            pass
+
+
+async def main():
+    global bot_username
+    await start_web_server()
+    log.info("Подключение к БД...")
+    await init_db()
+    log.info("Бот запущен!")
+    if not os.environ.get("ADMIN_KEY"):
+        log.info("ADMIN_KEY не задан, временный ключ: %s (задай ADMIN_KEY на Render)", ADMIN_KEY)
+    spawn(keepalive())
+    spawn(setup_commands())
+    try:
+        bot_username = (await bot.get_me()).username
+    except Exception as e:
+        log.warning(f"get_me: {e}")
+    if WEBAPP_URL:
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL)))
+        except Exception as e:
+            log.warning(f"Не удалось поставить кнопку меню: {e}")
+    else:
+        log.warning("WEBAPP_URL не задан — кнопка мини-аппа в боте не показывается")
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await bot.session.close()
+        await db_pool.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+
+# ===== КОНЕЦ ЧАСТИ 4 из 4 =====
