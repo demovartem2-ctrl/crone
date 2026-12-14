@@ -26,7 +26,7 @@ from aiogram.enums import ParseMode
 from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError,
                                 TelegramRetryAfter)
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (BotCommand, BotCommandScopeChat, InlineKeyboardMarkup, MenuButtonWebApp,
+from aiogram.types import (BotCommand, BotCommandScopeChat, InlineKeyboardMarkup, LabeledPrice, MenuButtonWebApp,
                            WebAppInfo)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
@@ -58,6 +58,7 @@ BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "index.html"
 ADMIN_FILE = BASE_DIR / "admin.html"
 SCHEMA_FILE = BASE_DIR / "schema.sql"
+TOPUP_FILE = BASE_DIR / "topup.html"
 INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
@@ -79,6 +80,14 @@ FIXED_ALIASES = {int(a): int(b) for a, b in
 WIPE_TAG = "wipe-2026-12-06"
 
 START_BALANCE = 1000
+
+# Пополнение за Telegram Stars (⭐ -> кроны). Кроны — виртуальная валюта, вывода нет.
+# Второй мини-апп для пополнения: создай в @BotFather /newapp, короткое имя положи в переменную TOPUP_APP.
+# Если TOPUP_APP не задан, пополнение открывается по кнопке бота и по /topup (отдельная страница /topup).
+TOPUP_APP = _clean(os.environ.get("TOPUP_APP", ""))
+TOPUP_PACKS = [(25, 2500), (50, 5500), (100, 11500), (250, 30000), (500, 62500), (1000, 130000)]   # (звёзды, кроны)
+TOPUP_MAP = dict(TOPUP_PACKS)
+topup_last: dict = {}
 MIN_BET = 10
 MAX_AMOUNT = 10 ** 12
 BET_PRESETS = (10, 50, 100, 500)
@@ -128,6 +137,31 @@ def online_count() -> int:
     for k in [k for k, v in online_seen.items() if v < cutoff]:
         online_seen.pop(k, None)
     return len(online_seen)
+
+
+# Онлайн по играм: кто в какой игре прямо сейчас (в памяти, без БД)
+GAME_KEYS = {"mines", "fish", "wheel", "upgrader", "basket", "football", "dice"}
+GAME_BY_PATH = {"/api/mines/state": "mines", "/api/mines/start": "mines", "/api/mines/open": "mines",
+                "/api/mines/cashout": "mines", "/api/wheel": "wheel", "/api/fish": "fish", "/api/upgrade": "upgrader"}
+game_seen: dict = {}
+
+
+def mark_game(uid: int, game):
+    if game in GAME_KEYS:
+        game_seen[uid] = (game, time.time())
+    else:
+        game_seen.pop(uid, None)
+
+
+def game_online() -> dict:
+    cutoff = time.time() - ONLINE_WINDOW
+    out: dict = {}
+    for k, (g, t) in list(game_seen.items()):
+        if t < cutoff:
+            game_seen.pop(k, None)
+            continue
+        out[g] = out.get(g, 0) + 1
+    return out
 
 
 def esc(s) -> str:
@@ -376,6 +410,7 @@ async def wipe_all():
     menu_set_ts.clear()
     status_cache.clear()
     online_seen.clear()
+    game_seen.clear()
     _total[0] = 0.0
 
 
@@ -415,6 +450,8 @@ async def init_db():
                         "created_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("CREATE TABLE IF NOT EXISTS transfers (id BIGSERIAL PRIMARY KEY, src BIGINT, dst BIGINT, "
                         "amount BIGINT, fee BIGINT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT NOW())")
+        await c.execute("CREATE TABLE IF NOT EXISTS payments (charge_id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, "
+                        "stars INT NOT NULL, crons BIGINT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
         for r in await c.fetch("SELECT user_id FROM extra_admins"):
             admin_cache.add(int(r["user_id"]))
         done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
@@ -986,7 +1023,8 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
         # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
         b.button(text="🌐 Открыть в браузере", callback_data="m:web")
-        rows += [1, 1]
+        b.button(text="💳 Пополнить", web_app=WebAppInfo(url=app_url(uid, "/topup")))
+        rows += [1, 2]
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
@@ -1497,6 +1535,7 @@ USER_COMMANDS = [
     BotCommand(command="dart", description="🎯 Дартс: /dart 100"),
     BotCommand(command="bowl", description="🎳 Боулинг: /bowl 100"),
     BotCommand(command="slot", description="🎰 Слоты: /slot 100"),
+    BotCommand(command="topup", description="💳 Пополнить баланс (⭐)"),
     BotCommand(command="pay", description="💸 Перевод: /pay ID сумма"),
     BotCommand(command="promo", description="🎟 Активировать промокод"),
     BotCommand(command="profile", description="👤 Мой профиль"),
@@ -2001,6 +2040,74 @@ async def cmd_delpromo(message: types.Message, command: CommandObject):
     await admin_run(message, adm_promo_delete, {"code": a[0]}, lambda d: "🗑 Промокод удалён")
 
 
+# ======================= ПОПОЛНЕНИЕ (Telegram Stars) =======================
+def topup_title(crons: int) -> str:
+    return f"{fmt(crons)} крон"
+
+
+@router.message(Command("topup", "buy"))
+async def cmd_topup(message: types.Message):
+    if message.chat.type != "private" or not WEBAPP_URL:
+        if bot_username:
+            await message.answer(f"💳 Пополнение открывается в личке бота: @{bot_username}")
+        return
+    b = InlineKeyboardBuilder()
+    b.button(text="💳 Открыть пополнение", web_app=WebAppInfo(url=app_url(message.from_user.id, "/topup")))
+    await message.answer("💳 <b>Пополнение баланса</b>\nОплата звёздами ⭐ Telegram. Кроны приходят сразу.\n"
+                         "<i>Кроны — виртуальная валюта, вывода нет.</i>", reply_markup=b.as_markup())
+
+
+@router.pre_checkout_query()
+async def on_pre_checkout(q: types.PreCheckoutQuery):
+    ok = False
+    try:
+        kind, u, s = q.invoice_payload.split(":")
+        stars = int(s)
+        banned, _ = await user_status(int(u), None)
+        ok = kind == "topup" and q.currency == "XTR" and stars in TOPUP_MAP and q.total_amount == stars and not banned
+    except Exception:
+        ok = False
+    await q.answer(ok=ok, error_message=None if ok else "Покупка сейчас недоступна. Попробуй позже.")
+
+
+async def credit_payment(uid: int, charge_id: str, stars: int, crons: int):
+    # Идемпотентно: один и тот же платёж (charge_id) никогда не зачисляется дважды.
+    async with db_pool.acquire() as c:
+        async with c.transaction():
+            fresh = await c.fetchval("INSERT INTO payments (charge_id, user_id, stars, crons) VALUES ($1,$2,$3,$4) "
+                                     "ON CONFLICT DO NOTHING RETURNING 1", charge_id, uid, stars, crons)
+            if not fresh:
+                return None
+            bal = await c.fetchval("UPDATE users SET balance=balance+$1 WHERE user_id=$2 RETURNING balance", crons, uid)
+            if bal is None:
+                await c.execute("INSERT INTO users (user_id, balance, spent) VALUES ($1,$2,0)", uid, START_BALANCE + crons)
+                bal = START_BALANCE + crons
+            return bal
+
+
+@router.message(F.successful_payment)
+async def on_paid(message: types.Message):
+    sp = message.successful_payment
+    try:
+        kind, u, s = sp.invoice_payload.split(":")
+        uid, stars = int(u), int(s)
+        if kind != "topup" or stars not in TOPUP_MAP or sp.total_amount != stars:
+            raise ValueError("payload")
+        crons = TOPUP_MAP[stars]
+        bal = await credit_payment(uid, sp.telegram_payment_charge_id, stars, crons)
+    except Exception:
+        log.exception("Оплата не зачислена! user=%s payload=%s charge=%s", message.from_user.id,
+                      sp.invoice_payload, sp.telegram_payment_charge_id)
+        await message.answer("⚠️ Оплата прошла, но кроны не зачислились автоматически. "
+                             f"Напиши в поддержку @{ADMIN_USERNAME} и пришли этот номер: "
+                             f"<code>{esc(sp.telegram_payment_charge_id)}</code>")
+        return
+    if bal is None:
+        return
+    spawn(log_admin(0, "topup", uid, f"{stars}⭐ -> {crons}"))
+    await message.answer(f"✅ Оплата прошла! <b>+{topup_title(crons)}</b>\n🪙 Баланс: <b>{fmt(bal)}</b>")
+
+
 @router.callback_query()
 async def stale_callback(cb: types.CallbackQuery):
     await cb.answer("Эта кнопка больше недоступна. Нажми /start", show_alert=True)
@@ -2114,6 +2221,9 @@ def api_route(fn, admin: bool = False):
             body["_raw"] = request.get("raw_id")
             body["_sess"] = bool(request.get("sess"))
             body["_name"] = uname
+            gk = GAME_BY_PATH.get(request.path) or (body.get("key") if request.path == "/api/instant" else None)
+            if gk in GAME_KEYS:
+                mark_game(uid, gk)
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
@@ -2155,6 +2265,8 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
 def public_config() -> dict:
     return {
         "min_bet": MIN_BET,
+        "topup_app": TOPUP_APP,
+        "bot": bot_username,
         "presets": list(BET_PRESETS),
         "mines_levels": list(MINES_LEVELS),
         "mines_buff": MINES_BUFF,
@@ -2202,6 +2314,7 @@ async def api_me(uid: int, body: dict):
         "guest": uid < 0,
         "feed": feed_list(),
         "online": online_count(),
+        "games": game_online(),
         "total": total,
     }
 
@@ -2222,8 +2335,9 @@ def feed_list() -> list:
 
 
 async def api_ping(uid: int, body: dict):
+    mark_game(uid, body.get("g"))
     bal, total = await asyncio.gather(get_balance(uid), get_total_users_count())
-    return {"online": online_count(), "total": total, "balance": bal, "feed": feed_list()}
+    return {"online": online_count(), "games": game_online(), "total": total, "balance": bal, "feed": feed_list()}
 
 
 async def api_daily(uid: int, body: dict):
@@ -2641,6 +2755,35 @@ async def adm_logs(uid: int, body: dict):
 
 
 # ======================= СТРАНИЦЫ / СЕРВЕР =======================
+async def api_topup_info(uid: int, body: dict):
+    packs = [{"stars": s, "crons": c, "bonus": round((c / (s * 100) - 1) * 100)} for s, c in TOPUP_PACKS]
+    return {"packs": packs, "balance": await get_balance(uid), "tg": not (uid < 0 or body.get("_sess"))}
+
+
+async def api_topup_invoice(uid: int, body: dict):
+    if uid < 0 or body.get("_sess"):
+        raise ApiError("need_tg")
+    try:
+        stars = int(body.get("stars"))
+    except (TypeError, ValueError):
+        raise ApiError("bad_request")
+    if stars not in TOPUP_MAP:
+        raise ApiError("bad_request")
+    now = time.time()
+    if now - topup_last.get(uid, 0) < 2:
+        raise ApiError("busy")
+    topup_last[uid] = now
+    crons = TOPUP_MAP[stars]
+    try:
+        link = await bot.create_invoice_link(
+            title=topup_title(crons)[:32], description=f"Пополнение баланса: {topup_title(crons)} (виртуальная валюта)",
+            payload=f"topup:{uid}:{stars}", currency="XTR", prices=[LabeledPrice(label=topup_title(crons)[:32], amount=stars)])
+    except Exception:
+        log.exception("create_invoice_link")
+        raise ApiError("server")
+    return {"link": link}
+
+
 async def healthcheck(request):
     return web.Response(text="OK")
 
@@ -2676,6 +2819,7 @@ def build_web_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", _page(INDEX_FILE))
     app.router.add_get("/admin", _page(ADMIN_FILE))
+    app.router.add_get("/topup", _page(TOPUP_FILE))
     app.router.add_get("/healthcheck", healthcheck)
     app.router.add_post("/api/session/claim", api_claim)
     app.router.add_post("/api/session/new", api_new_device)
@@ -2683,7 +2827,8 @@ def build_web_app() -> web.Application:
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
                      ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo),
-                     ("transfer", api_transfer)):
+                     ("transfer", api_transfer), ("topup/info", api_topup_info),
+                     ("topup/invoice", api_topup_invoice)):
         app.router.add_post(f"/api/{name}", api_route(fn))
     for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
                      ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
