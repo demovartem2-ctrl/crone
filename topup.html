@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0f212e">
+<title>Пополнение</title>
+<script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__tgl&&__tgl()"></script>
+<style>
+:root{--bg:#0f212e;--bg2:#0b1822;--p:#1a2c38;--p2:#213743;--p3:#2a4252;--line:#2f4553;--text:#fff;--mut:#b1bad3;--g:#00e701;--g2:#00c801;--gsh:#009c00;--btxt:#04210a;--gold:#ffb703;--red:#ff4d4d;--r:10px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--text);font:15px/1.4 Inter,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:manipulation}
+#app{max-width:560px;margin:0 auto;padding:14px 14px calc(24px + env(safe-area-inset-bottom))}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.back{width:38px;height:38px;border-radius:var(--r);background:linear-gradient(180deg,var(--p3),var(--p2));border:1px solid var(--line);display:grid;place-items:center;font-size:20px}
+.top b{font-size:18px}
+.bal{border-radius:14px;padding:16px;margin-bottom:14px;border:1px solid color-mix(in srgb,var(--g) 35%,var(--line));background:linear-gradient(135deg,color-mix(in srgb,var(--g) 20%,var(--p)),var(--p) 64%)}
+.bal small{color:var(--mut)}
+.bal .n{font-size:30px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:2px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.pack{position:relative;text-align:left;padding:14px 12px;border-radius:12px;background:var(--p);border:1px solid var(--line);transition:transform .15s,border-color .2s}
+.pack:active{transform:scale(.97)}
+.pack.on{border-color:var(--g)}
+.pack .c{font-size:19px;font-weight:800;font-variant-numeric:tabular-nums}
+.pack .c small{font-size:12px;color:var(--mut);font-weight:600}
+.pack .s{margin-top:6px;display:inline-block;padding:3px 9px;border-radius:99px;background:rgba(255,183,3,.14);color:var(--gold);font-weight:800;font-size:13px}
+.pack .b{position:absolute;right:8px;top:8px;font-size:11px;font-weight:800;color:var(--btxt);background:var(--g);padding:1px 7px;border-radius:99px}
+.btn{width:100%;height:50px;margin-top:14px;border-radius:var(--r);font-weight:800;letter-spacing:.8px;text-transform:uppercase;background:linear-gradient(180deg,#5dff5d,var(--g) 52%,var(--g2));color:var(--btxt);box-shadow:0 4px 0 var(--gsh)}
+.btn:active{transform:translateY(3px);box-shadow:0 1px 0 var(--gsh)}
+.btn[disabled]{opacity:.5;box-shadow:none}
+.note{color:var(--mut);font-size:12.5px;text-align:center;margin:14px 6px 0}
+#toast{position:fixed;left:50%;top:18px;transform:translate(-50%,-12px);background:var(--p3);border:1px solid var(--line);border-radius:var(--r);padding:10px 16px;opacity:0;pointer-events:none;font-weight:600;z-index:60;max-width:90%;text-align:center;transition:.3s}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+.msg{padding:40px 10px;text-align:center;color:var(--mut)}
+</style>
+</head>
+<body>
+<div id="app"><div class="msg">Загрузка…</div></div>
+<div id="toast"></div>
+<script>
+let tg = window.Telegram && Telegram.WebApp;
+window.__tgl = function () { tg = window.Telegram && Telegram.WebApp; try { INIT = INIT || readInit(); } catch (e) {} ready(); };
+function ready() { try { tg.ready(); tg.expand(); tg.setHeaderColor('#0b1822'); tg.setBackgroundColor('#0f212e'); } catch (e) {} }
+function readInit() {
+  let v = (tg && tg.initData) || '';
+  if (!v) { try { v = new URLSearchParams(location.hash.slice(1)).get('tgWebAppData') || ''; } catch (e) {} }
+  try { if (v) sessionStorage.setItem('tginit', v); else v = sessionStorage.getItem('tginit') || ''; } catch (e) {}
+  return v;
+}
+let INIT = readInit(), SESS = ''; try { SESS = localStorage.getItem('sess') || ''; } catch (e) {}
+ready();
+const $ = s => document.querySelector(s);
+const fmt = n => Number(n).toLocaleString('ru-RU');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const ERR = {need_tg: 'Пополнение работает только внутри Telegram', busy: 'Подожди пару секунд', banned: 'Аккаунт заблокирован',
+  auth: 'Открой пополнение через Telegram', bad_request: 'Неверные данные', server: 'Ошибка сервера, попробуй ещё раз', net: 'Нет связи с сервером'};
+let tt; function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('show'), 2600); }
+
+async function api(path, body = {}) {
+  let r, d = {};
+  try {
+    r = await fetch('/api/' + path, {method: 'POST', headers: INIT ? {'Content-Type': 'application/json', 'X-Init-Data': INIT} : {'Content-Type': 'application/json', 'X-Session': SESS}, body: JSON.stringify(body)});
+    try { d = await r.json(); } catch (e) {}
+  } catch (e) { const er = new Error(ERR.net); er.code = 'net'; throw er; }
+  if (!r.ok) { const er = new Error(ERR[d.error] || ERR.server); er.code = d.error || 'server'; throw er; }
+  return d;
+}
+
+let D = null, sel = null, busy = false;
+function back() {
+  try { if (document.referrer && new URL(document.referrer).host === location.host) { location.href = '/'; return; } } catch (e) {}
+  if (tg && tg.close) tg.close(); else location.href = '/';
+}
+function render() {
+  const packs = D.packs;
+  $('#app').innerHTML = `
+  <div class="top"><button class="back" id="bk">‹</button><b>Пополнение баланса</b></div>
+  <div class="bal"><small>Твой баланс</small><div class="n" id="bal">${fmt(D.balance)} <span style="font-size:15px;color:var(--mut)">крон</span></div></div>
+  <div class="grid">${packs.map(p => `<button class="pack ${sel === p.stars ? 'on' : ''}" data-s="${p.stars}">
+    ${p.bonus > 0 ? `<span class="b">+${p.bonus}%</span>` : ''}
+    <div class="c">${fmt(p.crons)} <small>крон</small></div><span class="s">${p.stars} ⭐</span></button>`).join('')}</div>
+  <button class="btn" id="pay" ${sel && D.tg ? '' : 'disabled'}>${!D.tg ? 'Доступно только в Telegram' : sel ? `Оплатить ${sel} ⭐` : 'Выбери пакет'}</button>
+  <p class="note">Оплата звёздами Telegram. Кроны приходят сразу после оплаты.<br>Кроны — виртуальная валюта, вывода нет.</p>`;
+  $('#bk').onclick = back;
+  document.querySelectorAll('.pack').forEach(b => b.onclick = () => { sel = +b.dataset.s; render(); });
+  $('#pay').onclick = pay;
+}
+async function refreshBal(expect) {
+  for (let i = 0; i < 6; i++) {
+    try { const d = await api('topup/info'); if (d.balance !== D.balance || i === 5) { D.balance = d.balance; render(); return d.balance !== (expect === undefined ? -1 : expect); } } catch (e) {}
+    await sleep(1200);
+  }
+}
+async function pay() {
+  if (busy || !sel) return; busy = true; $('#pay').disabled = true;
+  try {
+    const {link} = await api('topup/invoice', {stars: sel});
+    if (!tg || !tg.openInvoice) { toast('Открой пополнение внутри Telegram'); busy = false; render(); return; }
+    tg.openInvoice(link, async st => {
+      if (st === 'paid') {
+        try { tg.HapticFeedback && tg.HapticFeedback.notificationOccurred('success'); } catch (e) {}
+        toast('Оплата прошла! Зачисляю кроны…');
+        await refreshBal();
+        toast('✅ Кроны зачислены');
+      } else if (st === 'failed') toast('Оплата не прошла. Попробуй ещё раз');
+      busy = false; render();
+    });
+  } catch (e) { toast(e.message); busy = false; render(); }
+}
+(async function boot() {
+  if (!INIT) { for (let i = 0; i < 20 && !INIT; i++) { await sleep(150); INIT = readInit(); } }
+  try { D = await api('topup/info'); render(); }
+  catch (e) { $('#app').innerHTML = `<div class="msg">${e.message}<br><br><button class="btn" onclick="location.reload()">Обновить</button></div>`; }
+})();
+</script>
+</body>
+</html>
