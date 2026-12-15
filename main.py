@@ -62,6 +62,17 @@ INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
 ADMIN_USERNAME = "sardelka"
+
+# Наш главный чат и канал: показываются в меню бота и мини-приложения. Бот работает во ВСЕХ чатах.
+# Поменять можно переменными CHAT_USERNAME / CHANNEL_USERNAME на Render.
+# LOCK_CHAT=1 — разрешить бота только в главном чате (в чужих группах он будет выходить сам).
+CHAT_USERNAME = _clean(os.environ.get("CHAT_USERNAME", "")).lstrip("@") or "cron_chat"
+CHANNEL_USERNAME = _clean(os.environ.get("CHANNEL_USERNAME", "")).lstrip("@") or "cron_channel"
+CHAT_URL = f"https://t.me/{CHAT_USERNAME}"
+CHANNEL_URL = f"https://t.me/{CHANNEL_USERNAME}"
+LOCK_CHAT = os.environ.get("LOCK_CHAT", "0") == "1"
+MAIN_CHAT_ID: Optional[int] = None        # ID чата, узнаётся при запуске по @username (или задай CHAT_ID вручную)
+allowed_chats: set = set()                # чат + канал
 # Админ-панель только у аккаунта с username @sardelka (по его НАСТОЯЩЕМУ Telegram-ID).
 # Username берётся из подписанных данных Telegram, подделать его нельзя.
 # У остальных игроков панели нет, и открыть её они не могут.
@@ -995,7 +1006,9 @@ def group_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text="👤 Профиль", callback_data="m:profile")
     b.button(text="🤝 Пригласить", callback_data="m:ref")
     b.button(text="📖 Команды", callback_data="m:help")
-    rows = [3, 3, 3, 2]
+    b.button(text="💬 Чат", url=CHAT_URL)
+    b.button(text="📢 Канал", url=CHANNEL_URL)
+    rows = [3, 3, 3, 2, 2]
     if bot_username:
         b.button(text="🚀 Мини-приложение (в личке бота)", url=f"https://t.me/{bot_username}?start=app")
         rows.append(1)
@@ -1022,6 +1035,9 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     rows.append(3)
     b.button(text="🤝 Пригласить друга · +500 крон", callback_data="m:ref")
     rows.append(1)
+    b.button(text="💬 Чат", url=CHAT_URL)
+    b.button(text="📢 Канал", url=CHANNEL_URL)
+    rows.append(2)
     b.button(text="📖 Команды", callback_data="m:help")
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
     rows.append(2)
@@ -1029,7 +1045,65 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
+def chat_allowed(chat) -> bool:
+    """Личка — всегда можно. Группы и каналы — только наш чат и канал (если мы смогли узнать их ID)."""
+    if not LOCK_CHAT or MAIN_CHAT_ID is None or chat is None or chat.type == "private":
+        return True
+    return chat.id in allowed_chats
+
+
+left_chats: dict = {}
+
+
+async def leave_foreign(chat):
+    now = time.time()
+    if now - left_chats.get(chat.id, 0) < 60:
+        return
+    left_chats[chat.id] = now
+    if len(left_chats) > 1000:
+        left_chats.clear()
+    if chat.type != "channel":
+        try:
+            await bot.send_message(chat.id, f"⚠️ Этот бот работает только в чате @{CHAT_USERNAME}. Выхожу.\n"
+                                            f"Играть можно там или в личке бота.", parse_mode=None)
+        except Exception:
+            pass
+    try:
+        await bot.leave_chat(chat.id)
+        log.info("Вышел из чужого чата %s (%s)", chat.id, chat.title)
+    except Exception as e:
+        log.warning("leave_chat %s: %s", chat.id, e)
+
+
+async def resolve_allowed_chats():
+    """Узнаём ID чата и канала по @username (бот и без членства видит публичные чаты)."""
+    global MAIN_CHAT_ID
+    for x in re.findall(r"-?\d+", os.environ.get("ALLOWED_CHAT_IDS", "")):
+        allowed_chats.add(int(x))
+    manual = _clean(os.environ.get("CHAT_ID", ""))
+    if re.fullmatch(r"-?\d+", manual):
+        MAIN_CHAT_ID = int(manual)
+        allowed_chats.add(MAIN_CHAT_ID)
+    for name, is_main in ((CHAT_USERNAME, True), (CHANNEL_USERNAME, False)):
+        try:
+            cid = (await bot.get_chat(f"@{name}")).id
+        except Exception as e:
+            log.warning("Не нашёл @%s: %s", name, e)
+            continue
+        allowed_chats.add(cid)
+        if is_main:
+            MAIN_CHAT_ID = cid
+    if LOCK_CHAT and MAIN_CHAT_ID is None:
+        log.warning("ID чата @%s не определён — ограничение по чату ВЫКЛЮЧЕНО (задай CHAT_ID на Render)", CHAT_USERNAME)
+    else:
+        log.info("Разрешённые чаты: %s", sorted(allowed_chats))
+
+
 async def access_middleware(handler, event, data):
+    chat = getattr(event, "chat", None) or getattr(getattr(event, "message", None), "chat", None)
+    if chat is not None and not chat_allowed(chat):
+        spawn(leave_foreign(chat))
+        return
     user = getattr(event, "from_user", None)
     if user is None or user.is_bot:
         return await handler(event, data)
@@ -1494,6 +1568,21 @@ async def cg_callbacks(cb: types.CallbackQuery):
         pass
 
 
+@router.my_chat_member()
+async def on_my_chat_member(event: types.ChatMemberUpdated):
+    if event.new_chat_member.status in ("member", "administrator") and not chat_allowed(event.chat):
+        await leave_foreign(event.chat)
+
+
+@router.message(Command("chat", "channel"))
+async def cmd_chat(message: types.Message):
+    b = InlineKeyboardBuilder()
+    b.button(text="💬 Чат", url=CHAT_URL)
+    b.button(text="📢 Канал", url=CHANNEL_URL)
+    b.adjust(2)
+    await message.answer(f"💬 Чат: @{CHAT_USERNAME}\n📢 Канал: @{CHANNEL_USERNAME}", reply_markup=b.as_markup())
+
+
 @dp.errors()
 async def on_error(event: types.ErrorEvent):
     log.error("Ошибка обработчика: %r", event.exception, exc_info=event.exception)
@@ -1524,6 +1613,7 @@ USER_COMMANDS = [
     BotCommand(command="profile", description="👤 Мой профиль"),
     BotCommand(command="invite", description="🤝 Пригласить друга (+500)"),
     BotCommand(command="id", description="🆔 Мой ID"),
+    BotCommand(command="chat", description="💬 Наш чат и канал"),
     BotCommand(command="web", description="🌐 Вход из браузера"),
     BotCommand(command="help", description="📖 Список команд"),
 ]
@@ -1635,6 +1725,7 @@ async def ref_text(uid: int) -> str:
 
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
              "/top — таблица лидеров\n/pay ID сумма — перевести кроны игроку (или ответом на сообщение)\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID\n\n🎮 <b>Игры в чате</b>\n/games — все игры\n/foot 100 — футбол ⚽\n/basket 100 — баскетбол 🏀\n/dice, /dart, /bowl, /slot — кубик, дартс, боулинг, слоты\nСтавка: число, 1к, или «все». Можно писать и словами: «фут 100»")
+USER_HELP += f"\n\n💬 Чат: @{CHAT_USERNAME}\n📢 Канал: @{CHANNEL_USERNAME}"
 ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
               "/setbal ID сумма — установить баланс\n/user ID — профиль игрока\n/ban ID [минут] — бан (0 — навсегда)\n"
               "/unban ID — разбан\n/reset ID — сбросить игрока\n/msg ID текст — написать игроку\n"
@@ -2781,6 +2872,7 @@ async def main():
         bot_username = (await bot.get_me()).username
     except Exception as e:
         log.warning(f"get_me: {e}")
+    await resolve_allowed_chats()
     if WEBAPP_URL:
         try:
             await bot.set_chat_menu_button(
