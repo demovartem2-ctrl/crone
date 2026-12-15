@@ -261,7 +261,7 @@ function render() {
       <textarea id="bc" placeholder="Текст сообщения (всем игрокам)"></textarea>
       <div class="row"><button class="btn p" data-act="broadcast">Отправить всем</button></div></div>
     <div class="card"><h3>👑 Админы</h3>
-      <div id="adl"><small style="color:var(--muted)">Загрузка…</small></div>
+      <div id="adl"><small style="color:var(--mut)">Загрузка…</small></div>
       <label>Выдать или снять админку (ID или @username). Это может только владелец.</label>
       <input id="adt" placeholder="ID или @username" autocomplete="off">
       <div class="row"><button class="btn p" data-act="addadmin">Выдать</button><button class="btn r" data-act="deladmin">Снять</button></div></div>
@@ -286,7 +286,7 @@ async function loadPromos() {
   const d = await api('promo_list');
   $('#plist').innerHTML = d.promos.length ? d.promos.map(p => `
     <div class="promo"><div><b>${esc(p.code)}</b><small>+${fmt(p.reward)} 🪙 · использовано ${p.used}/${p.limit}</small></div>
-    <button class="btn r" data-del="${esc(p.code)}">✕</button></div>`).join('') : '<small style="color:var(--muted)">Промокодов пока нет</small>';
+    <button class="btn r" data-del="${esc(p.code)}">✕</button></div>`).join('') : '<small style="color:var(--mut)">Промокодов пока нет</small>';
 }
 
 async function loadAdmins() {
@@ -350,14 +350,14 @@ document.addEventListener('click', e => {
       const d = await api('users', {kind: a === 'l_top' ? 'top' : 'new'});
       $('#lst').innerHTML = d.users.length ? d.users.map(u => `<div class="promo" data-pick="${esc(u.id)}" style="cursor:pointer">
         <div><b>${u.username ? '@' + esc(u.username) : 'без username'}</b><small>ID ${esc(u.display_id)} · ${fmt(u.balance)} 🪙</small></div></div>`).join('')
-        : '<small style="color:var(--muted)">Пусто</small>';
+        : '<small style="color:var(--mut)">Пусто</small>';
       return;
     }
     if (a === 'l_log') {
       const d = await api('logs');
       $('#lst').innerHTML = d.logs.length ? d.logs.map(l => `<div class="promo"><div><b>${esc(l.action)}${l.target ? ' → ' + esc(l.target) : ''}</b>
         <small>${esc(l.ts)} · админ ${esc(l.admin)}${l.detail ? ' · ' + esc(l.detail) : ''}</small></div></div>`).join('')
-        : '<small style="color:var(--muted)">Журнал пуст</small>';
+        : '<small style="color:var(--mut)">Журнал пуст</small>';
       return;
     }
     if (a === 'addadmin' || a === 'deladmin') {
@@ -423,7 +423,7 @@ async function start() {
       const raw = RAWID ? `<br>Telegram прислал в приложение ID <code>${esc(RAWID)}</code>` : '';
       extra = w
         ? `<br><br>Сервер видит тебя как ID <code>${esc(w.display_id)}</code>${raw}
-           <br><br>Из Telegram панель доступна только аккаунту @sardelka.`
+           <br><br>Панель доступна только владельцу и админам, которым выдали права.`
         : '';
     }
     $('#root').innerHTML = `<div class="hello">${esc(e.message)}${extra}<br><br><button class="btn" onclick="location.reload()">Обновить</button></div>`;
