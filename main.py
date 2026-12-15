@@ -26,7 +26,7 @@ from aiogram.enums import ParseMode
 from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError,
                                 TelegramRetryAfter)
 from aiogram.filters import Command, CommandObject
-from aiogram.types import (BotCommand, BotCommandScopeChat, InlineKeyboardMarkup, LabeledPrice, MenuButtonWebApp,
+from aiogram.types import (BotCommand, BotCommandScopeChat, InlineKeyboardMarkup, MenuButtonWebApp,
                            WebAppInfo)
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiohttp import web
@@ -58,7 +58,6 @@ BASE_DIR = Path(__file__).resolve().parent
 INDEX_FILE = BASE_DIR / "index.html"
 ADMIN_FILE = BASE_DIR / "admin.html"
 SCHEMA_FILE = BASE_DIR / "schema.sql"
-TOPUP_FILE = BASE_DIR / "topup.html"
 INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
@@ -80,14 +79,6 @@ FIXED_ALIASES = {int(a): int(b) for a, b in
 WIPE_TAG = "wipe-2026-12-06"
 
 START_BALANCE = 1000
-
-# Пополнение за Telegram Stars (⭐ -> кроны). Кроны — виртуальная валюта, вывода нет.
-# Второй мини-апп для пополнения: создай в @BotFather /newapp, короткое имя положи в переменную TOPUP_APP.
-# Если TOPUP_APP не задан, пополнение открывается по кнопке бота и по /topup (отдельная страница /topup).
-TOPUP_APP = _clean(os.environ.get("TOPUP_APP", ""))
-TOPUP_PACKS = [(25, 2500), (50, 5500), (100, 11500), (250, 30000), (500, 62500), (1000, 130000)]   # (звёзды, кроны)
-TOPUP_MAP = dict(TOPUP_PACKS)
-topup_last: dict = {}
 MIN_BET = 10
 MAX_AMOUNT = 10 ** 12
 BET_PRESETS = (10, 50, 100, 500)
@@ -132,18 +123,9 @@ def mark_online(uid: int):
     online_seen[uid] = time.time()
 
 
-def online_count() -> int:
-    cutoff = time.time() - ONLINE_WINDOW
-    for k in [k for k, v in online_seen.items() if v < cutoff]:
-        online_seen.pop(k, None)
-    return len(online_seen)
-
-
-# Онлайн по играм: кто в какой игре прямо сейчас (в памяти, без БД)
-GAME_KEYS = {"mines", "fish", "wheel", "upgrader", "basket", "football", "dice"}
-GAME_BY_PATH = {"/api/mines/state": "mines", "/api/mines/start": "mines", "/api/mines/open": "mines",
-                "/api/mines/cashout": "mines", "/api/wheel": "wheel", "/api/fish": "fish", "/api/upgrade": "upgrader"}
-game_seen: dict = {}
+# Кто сейчас в какой игре: клиент присылает свой экран с пингом. Показываем только настоящие цифры.
+GAME_KEYS = ("mines", "fish", "wheel", "upgrader", "basket", "football", "dice")
+game_seen: dict = {}      # uid -> (игра, время)
 
 
 def mark_game(uid: int, game):
@@ -153,15 +135,21 @@ def mark_game(uid: int, game):
         game_seen.pop(uid, None)
 
 
-def game_online() -> dict:
+def games_online() -> dict:
     cutoff = time.time() - ONLINE_WINDOW
-    out: dict = {}
-    for k, (g, t) in list(game_seen.items()):
-        if t < cutoff:
-            game_seen.pop(k, None)
-            continue
-        out[g] = out.get(g, 0) + 1
+    for k in [k for k, v in game_seen.items() if v[1] < cutoff]:
+        game_seen.pop(k, None)
+    out = {g: 0 for g in GAME_KEYS}
+    for g, _ in game_seen.values():
+        out[g] += 1
     return out
+
+
+def online_count() -> int:
+    cutoff = time.time() - ONLINE_WINDOW
+    for k in [k for k, v in online_seen.items() if v < cutoff]:
+        online_seen.pop(k, None)
+    return len(online_seen)
 
 
 def esc(s) -> str:
@@ -390,6 +378,7 @@ async def wipe_all():
     async with db_pool.acquire() as c:
         async with c.transaction():
             await c.execute("DELETE FROM mines_games")
+            await c.execute("DELETE FROM snake_games")
             await c.execute("DELETE FROM user_promo_uses")
             await c.execute("DELETE FROM promocodes")
             await c.execute("DELETE FROM acc_ip")
@@ -446,12 +435,12 @@ async def init_db():
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("DELETE FROM admins")          # старая таблица: больше не используется
+        await c.execute("CREATE TABLE IF NOT EXISTS snake_games (user_id BIGINT PRIMARY KEY, bet BIGINT NOT NULL, "
+                        "steps INT NOT NULL DEFAULT 0)")
         await c.execute("CREATE TABLE IF NOT EXISTS extra_admins (user_id BIGINT PRIMARY KEY, added_by BIGINT, "
                         "created_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("CREATE TABLE IF NOT EXISTS transfers (id BIGSERIAL PRIMARY KEY, src BIGINT, dst BIGINT, "
                         "amount BIGINT, fee BIGINT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("CREATE TABLE IF NOT EXISTS payments (charge_id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, "
-                        "stars INT NOT NULL, crons BIGINT NOT NULL, created_at TIMESTAMPTZ DEFAULT NOW())")
         for r in await c.fetch("SELECT user_id FROM extra_admins"):
             admin_cache.add(int(r["user_id"]))
         done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
@@ -569,8 +558,6 @@ async def log_admin(admin_id: int, action: str, target: Optional[int] = None, de
         log.exception("admin_log")
 
 
-
-# ===== КОНЕЦ ЧАСТИ 1 из 5 =====
 async def set_balance(uid: int, value: int):
     async with db_pool.acquire() as c:
         async with c.transaction():
@@ -1023,8 +1010,7 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
         # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
         b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
         b.button(text="🌐 Открыть в браузере", callback_data="m:web")
-        b.button(text="💳 Пополнить", web_app=WebAppInfo(url=app_url(uid, "/topup")))
-        rows += [1, 2]
+        rows += [1, 1]
         if is_admin(uid):
             b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
             rows.append(1)
@@ -1118,8 +1104,6 @@ async def home_text(uid: int, name: str, created: bool = False, group: bool = Fa
                else "Выбирай, во что сыграем 👇"))
 
 
-
-# ===== КОНЕЦ ЧАСТИ 2 из 5 =====
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
@@ -1535,7 +1519,6 @@ USER_COMMANDS = [
     BotCommand(command="dart", description="🎯 Дартс: /dart 100"),
     BotCommand(command="bowl", description="🎳 Боулинг: /bowl 100"),
     BotCommand(command="slot", description="🎰 Слоты: /slot 100"),
-    BotCommand(command="topup", description="💳 Пополнить баланс (⭐)"),
     BotCommand(command="pay", description="💸 Перевод: /pay ID сумма"),
     BotCommand(command="promo", description="🎟 Активировать промокод"),
     BotCommand(command="profile", description="👤 Мой профиль"),
@@ -1650,8 +1633,6 @@ async def ref_text(uid: int) -> str:
             f"🔗 Твоя ссылка:\n<code>{link}</code>")
 
 
-
-# ===== КОНЕЦ ЧАСТИ 3 из 5 =====
 USER_HELP = ("📖 <b>Команды</b>\n\n/start — главное меню\n/balance — баланс\n/daily — ежедневный бонус\n"
              "/top — таблица лидеров\n/pay ID сумма — перевести кроны игроку (или ответом на сообщение)\n/promo КОД — активировать промокод\n/profile — профиль\n/invite — пригласить друга (+500 крон)\n/id — твой ID\n\n🎮 <b>Игры в чате</b>\n/games — все игры\n/foot 100 — футбол ⚽\n/basket 100 — баскетбол 🏀\n/dice, /dart, /bowl, /slot — кубик, дартс, боулинг, слоты\nСтавка: число, 1к, или «все». Можно писать и словами: «фут 100»")
 ADMIN_HELP = ("\n\n💀 <b>Для админа</b>\n/give ID сумма — выдать\n/take ID сумма — отобрать\n"
@@ -2040,74 +2021,6 @@ async def cmd_delpromo(message: types.Message, command: CommandObject):
     await admin_run(message, adm_promo_delete, {"code": a[0]}, lambda d: "🗑 Промокод удалён")
 
 
-# ======================= ПОПОЛНЕНИЕ (Telegram Stars) =======================
-def topup_title(crons: int) -> str:
-    return f"{fmt(crons)} крон"
-
-
-@router.message(Command("topup", "buy"))
-async def cmd_topup(message: types.Message):
-    if message.chat.type != "private" or not WEBAPP_URL:
-        if bot_username:
-            await message.answer(f"💳 Пополнение открывается в личке бота: @{bot_username}")
-        return
-    b = InlineKeyboardBuilder()
-    b.button(text="💳 Открыть пополнение", web_app=WebAppInfo(url=app_url(message.from_user.id, "/topup")))
-    await message.answer("💳 <b>Пополнение баланса</b>\nОплата звёздами ⭐ Telegram. Кроны приходят сразу.\n"
-                         "<i>Кроны — виртуальная валюта, вывода нет.</i>", reply_markup=b.as_markup())
-
-
-@router.pre_checkout_query()
-async def on_pre_checkout(q: types.PreCheckoutQuery):
-    ok = False
-    try:
-        kind, u, s = q.invoice_payload.split(":")
-        stars = int(s)
-        banned, _ = await user_status(int(u), None)
-        ok = kind == "topup" and q.currency == "XTR" and stars in TOPUP_MAP and q.total_amount == stars and not banned
-    except Exception:
-        ok = False
-    await q.answer(ok=ok, error_message=None if ok else "Покупка сейчас недоступна. Попробуй позже.")
-
-
-async def credit_payment(uid: int, charge_id: str, stars: int, crons: int):
-    # Идемпотентно: один и тот же платёж (charge_id) никогда не зачисляется дважды.
-    async with db_pool.acquire() as c:
-        async with c.transaction():
-            fresh = await c.fetchval("INSERT INTO payments (charge_id, user_id, stars, crons) VALUES ($1,$2,$3,$4) "
-                                     "ON CONFLICT DO NOTHING RETURNING 1", charge_id, uid, stars, crons)
-            if not fresh:
-                return None
-            bal = await c.fetchval("UPDATE users SET balance=balance+$1 WHERE user_id=$2 RETURNING balance", crons, uid)
-            if bal is None:
-                await c.execute("INSERT INTO users (user_id, balance, spent) VALUES ($1,$2,0)", uid, START_BALANCE + crons)
-                bal = START_BALANCE + crons
-            return bal
-
-
-@router.message(F.successful_payment)
-async def on_paid(message: types.Message):
-    sp = message.successful_payment
-    try:
-        kind, u, s = sp.invoice_payload.split(":")
-        uid, stars = int(u), int(s)
-        if kind != "topup" or stars not in TOPUP_MAP or sp.total_amount != stars:
-            raise ValueError("payload")
-        crons = TOPUP_MAP[stars]
-        bal = await credit_payment(uid, sp.telegram_payment_charge_id, stars, crons)
-    except Exception:
-        log.exception("Оплата не зачислена! user=%s payload=%s charge=%s", message.from_user.id,
-                      sp.invoice_payload, sp.telegram_payment_charge_id)
-        await message.answer("⚠️ Оплата прошла, но кроны не зачислились автоматически. "
-                             f"Напиши в поддержку @{ADMIN_USERNAME} и пришли этот номер: "
-                             f"<code>{esc(sp.telegram_payment_charge_id)}</code>")
-        return
-    if bal is None:
-        return
-    spawn(log_admin(0, "topup", uid, f"{stars}⭐ -> {crons}"))
-    await message.answer(f"✅ Оплата прошла! <b>+{topup_title(crons)}</b>\n🪙 Баланс: <b>{fmt(bal)}</b>")
-
-
 @router.callback_query()
 async def stale_callback(cb: types.CallbackQuery):
     await cb.answer("Эта кнопка больше недоступна. Нажми /start", show_alert=True)
@@ -2221,9 +2134,6 @@ def api_route(fn, admin: bool = False):
             body["_raw"] = request.get("raw_id")
             body["_sess"] = bool(request.get("sess"))
             body["_name"] = uname
-            gk = GAME_BY_PATH.get(request.path) or (body.get("key") if request.path == "/api/instant" else None)
-            if gk in GAME_KEYS:
-                mark_game(uid, gk)
             banned, _ = await user_status(uid, uname)
             if banned and not is_admin(uid):
                 return web.json_response({"error": "banned"}, status=403)
@@ -2260,13 +2170,9 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
     return True
 
 
-
-# ===== КОНЕЦ ЧАСТИ 4 из 5 =====
 def public_config() -> dict:
     return {
         "min_bet": MIN_BET,
-        "topup_app": TOPUP_APP,
-        "bot": bot_username,
         "presets": list(BET_PRESETS),
         "mines_levels": list(MINES_LEVELS),
         "mines_buff": MINES_BUFF,
@@ -2314,8 +2220,8 @@ async def api_me(uid: int, body: dict):
         "guest": uid < 0,
         "feed": feed_list(),
         "online": online_count(),
-        "games": game_online(),
         "total": total,
+        "games": games_online(),
     }
 
 
@@ -2335,9 +2241,9 @@ def feed_list() -> list:
 
 
 async def api_ping(uid: int, body: dict):
-    mark_game(uid, body.get("g"))
     bal, total = await asyncio.gather(get_balance(uid), get_total_users_count())
-    return {"online": online_count(), "games": game_online(), "total": total, "balance": bal, "feed": feed_list()}
+    mark_game(uid, body.get("g"))
+    return {"online": online_count(), "total": total, "balance": bal, "feed": feed_list(), "games": games_online()}
 
 
 async def api_daily(uid: int, body: dict):
@@ -2755,35 +2661,6 @@ async def adm_logs(uid: int, body: dict):
 
 
 # ======================= СТРАНИЦЫ / СЕРВЕР =======================
-async def api_topup_info(uid: int, body: dict):
-    packs = [{"stars": s, "crons": c, "bonus": round((c / (s * 100) - 1) * 100)} for s, c in TOPUP_PACKS]
-    return {"packs": packs, "balance": await get_balance(uid), "tg": not (uid < 0 or body.get("_sess"))}
-
-
-async def api_topup_invoice(uid: int, body: dict):
-    if uid < 0 or body.get("_sess"):
-        raise ApiError("need_tg")
-    try:
-        stars = int(body.get("stars"))
-    except (TypeError, ValueError):
-        raise ApiError("bad_request")
-    if stars not in TOPUP_MAP:
-        raise ApiError("bad_request")
-    now = time.time()
-    if now - topup_last.get(uid, 0) < 2:
-        raise ApiError("busy")
-    topup_last[uid] = now
-    crons = TOPUP_MAP[stars]
-    try:
-        link = await bot.create_invoice_link(
-            title=topup_title(crons)[:32], description=f"Пополнение баланса: {topup_title(crons)} (виртуальная валюта)",
-            payload=f"topup:{uid}:{stars}", currency="XTR", prices=[LabeledPrice(label=topup_title(crons)[:32], amount=stars)])
-    except Exception:
-        log.exception("create_invoice_link")
-        raise ApiError("server")
-    return {"link": link}
-
-
 async def healthcheck(request):
     return web.Response(text="OK")
 
@@ -2803,11 +2680,41 @@ if(L&&cur&&T!==cur){L=null;localStorage.removeItem('link');localStorage.removeIt
 if(!L)return;var f=window.fetch;window.fetch=function(u,o){o=o||{};var h=Object.assign({},o.headers||{});h['X-Link']=L;h['X-Link-Tg']=T;o.headers=h;return f.call(this,u,o)}})();</script>"""
 
 
+INCLUDE_RE = re.compile(r"<!--#include ([\w.-]+)-->")
+PART_END_RE = re.compile(r"\n?[^\n]*КОНЕЦ ЧАСТИ (\d+) из (\d+)[^\n]*\n?\s*$")
+
+
+def assemble_page(path: Path) -> str:
+    """Страница может состоять из частей: в index.html стоят строки <!--#include файл-->, сервер подставляет файлы рядом.
+    Каждая часть заканчивается строкой «КОНЕЦ ЧАСТИ n из N». Если часть обрезана при копировании, будет понятная ошибка."""
+    def part(m):
+        f = path.parent / m.group(1)
+        if not f.exists():
+            raise FileNotFoundError(f"нет файла {m.group(1)}")
+        t = f.read_text("utf-8")
+        e = PART_END_RE.search(t)
+        if not e:
+            raise ValueError(f"файл {m.group(1)} обрезан при копировании (нет строки «КОНЕЦ ЧАСТИ»). Загрузи его заново целиком")
+        return t[:e.start()] + "\n"
+    base = path.read_text("utf-8")
+    multi = bool(INCLUDE_RE.search(base)) or path.name == "index.html"    # index.html всегда состоит из частей
+    if not multi:
+        return base
+    e = PART_END_RE.search(base)
+    if not e:
+        raise ValueError(f"файл {path.name} обрезан при копировании (нет строки «КОНЕЦ ЧАСТИ»). Загрузи его заново целиком")
+    return INCLUDE_RE.sub(part, base[:e.start()] + "\n")
+
+
 def _page(path: Path):
     async def handler(request: web.Request):
         if not path.exists():
             return web.Response(text="OK")
-        text = path.read_text("utf-8").replace("</head>", LINK_JS + "</head>", 1)
+        try:
+            text = assemble_page(path).replace("</head>", LINK_JS + "</head>", 1)
+        except Exception as e:
+            log.error("страница %s: %s", path.name, e)
+            return web.Response(text=f"Ошибка сборки страницы: {e}", status=500)
         resp = web.Response(text=text, content_type="text/html", charset="utf-8",
                             headers={"Cache-Control": "no-cache"})
         resp.enable_compression()          # страница в 3-4 раза меньше: быстрее открывается на мобильном
@@ -2819,7 +2726,6 @@ def build_web_app() -> web.Application:
     app = web.Application()
     app.router.add_get("/", _page(INDEX_FILE))
     app.router.add_get("/admin", _page(ADMIN_FILE))
-    app.router.add_get("/topup", _page(TOPUP_FILE))
     app.router.add_get("/healthcheck", healthcheck)
     app.router.add_post("/api/session/claim", api_claim)
     app.router.add_post("/api/session/new", api_new_device)
@@ -2827,8 +2733,7 @@ def build_web_app() -> web.Application:
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
                      ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo),
-                     ("transfer", api_transfer), ("topup/info", api_topup_info),
-                     ("topup/invoice", api_topup_invoice)):
+                     ("transfer", api_transfer)):
         app.router.add_post(f"/api/{name}", api_route(fn))
     for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
                      ("giveall", adm_giveall), ("takeall", adm_takeall), ("ban", adm_ban),
@@ -2893,5 +2798,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
-# ===== КОНЕЦ ЧАСТИ 5 из 5 =====
