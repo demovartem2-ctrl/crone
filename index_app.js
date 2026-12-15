@@ -342,6 +342,8 @@ function vProfile() {
     <input type="range" id="c_sh" min="0" max="100" value="${TH.sh}">
     <button class="btn s" id="thr" style="margin-top:6px;width:100%">Сбросить</button></div>
   <div class="card"><div class="row"><span>Звук</span><span class="sp"></span><button class="btn s" id="snd">${SND ? 'Включён' : 'Выключен'}</button></div></div>
+  <div class="row" style="margin-bottom:10px"><a class="btn" style="text-decoration:none" href="https://t.me/cron_chat">Чат</a>
+  <a class="btn" style="text-decoration:none" href="https://t.me/cron_channel">Канал</a></div>
   <div class="row" style="margin-bottom:10px"><a class="btn" style="text-decoration:none" href="https://t.me/sardelka">Поддержка</a>
   ${S.me.is_admin ? '<a class="btn" style="text-decoration:none" id="adm">Админ-панель</a>' : ''}</div>`;
   document.querySelectorAll('[data-th]').forEach(b => b.onclick = () => { Object.assign(TH, PRESETS[b.dataset.th]); saveTheme(); sfx.click(); vProfile(); $('#main').scrollTop = 99999; });
