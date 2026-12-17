@@ -2,12 +2,13 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101424">
 <title>CRON · Админ-панель</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#0f212e;--bg2:#0b1822;--p:#1a2c38;--p2:#213743;--p3:#2a4252;--line:#2f4553;--text:#fff;--mut:#b1bad3;--dim:#7f8fa6;
---g:#00e701;--g2:#00c801;--gsh:#009c00;--ghi:#5dff5d;--btxt:#04210a;--gglow:rgba(0,231,1,.4);--sh:40;--red:#ff4d4d;--gold:#ffb703;--r:8px;
+:root{--bg:#101e29;--bg2:#0c161f;--p:#1a2c38;--p2:#213743;--p3:#2a4252;--line:#2f4553;--text:#fff;--mut:#b1bad3;--dim:#7f8fa6;
+--g:#62efd1;--g2:#00c801;--gsh:#009c00;--ghi:#5dff5d;--btxt:#04210a;--gglow:#62efd140;--sh:40;--red:#ff4d4d;--gold:#ffb703;--r:8px;
 --ease:cubic-bezier(.22,1,.36,1);--spring:cubic-bezier(.34,1.56,.64,1)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.4 Inter,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
@@ -76,17 +77,45 @@ input:focus,textarea:focus{border-color:var(--g);box-shadow:0 0 0 3px var(--gglo
 .mdl .box{width:100%;max-width:340px;background:var(--p);border:1px solid var(--line);border-radius:10px;padding:20px;transform:scale(.94);transition:transform .35s var(--spring)}
 .mdl.on .box{transform:none}.mdl p{margin:0 0 6px;font-weight:600}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+/* CRON — административная оболочка */
+:root{color-scheme:dark;--r:15px;--mut:#b8c8d1;--dim:#a1b3bf;--pad:18px}
+#app{height:100%;height:100dvh;max-width:660px;border-inline:1px solid color-mix(in srgb,var(--line) 45%,transparent)}
+header{min-height:70px;padding:calc(10px + env(safe-area-inset-top)) var(--pad) 10px;box-shadow:none;gap:10px}
+.brandmark{width:36px;height:36px;flex:none;display:grid;place-items:center;border:1px solid color-mix(in srgb,var(--g) 30%,var(--line));border-radius:11px;background:color-mix(in srgb,var(--g) 12%,var(--bg2));color:var(--g)}
+.brandmark svg{width:22px;height:22px}.logo{font-size:17px;font-weight:850;line-height:1.04}.logo small{display:block;color:var(--mut);margin:4px 0 0;padding:0;background:none;font-size:10px;letter-spacing:.02em}
+#idc{height:44px;border-radius:12px;background:var(--p);min-width:0;white-space:nowrap}#uid{overflow:hidden;text-overflow:ellipsis}
+.live{min-height:29px;padding:5px var(--pad);gap:7px;background:var(--bg2)}.live .pulse{width:6px;height:6px}.live .pulse::after{display:none}.live .on2{font-size:11px;letter-spacing:0;color:var(--mut)}.live .cnt{font-size:13px}.live .tot{font-size:11px}
+main{padding:18px var(--pad) 20px;scrollbar-width:thin;scrollbar-color:var(--line) var(--bg)}
+nav{margin:0;padding:7px var(--pad) calc(7px + env(safe-area-inset-bottom));gap:5px;border-top:1px solid var(--line);background:var(--bg2)}
+nav::before{display:none}
+nav button{min-width:0;min-height:51px;display:grid;grid-template-rows:20px auto;align-content:center;justify-items:center;gap:4px;padding:4px 2px;border:1px solid transparent;border-radius:12px;font-size:11.5px;color:var(--mut);line-height:1.15}
+nav button svg{width:20px;height:20px}nav button.on svg{transform:none}
+nav button.on{color:var(--g);border-color:color-mix(in srgb,var(--g) 26%,var(--line));background:color-mix(in srgb,var(--g) 11%,var(--bg2));font-weight:750}
+:where(button,a,input,textarea):focus-visible{outline:2px solid var(--g);outline-offset:3px}nav button:focus-visible{outline-offset:-3px}
+.page-head{margin:0 0 16px}.page-head h1{margin:0;font-size:clamp(26px,7vw,34px);line-height:1.06;font-weight:850;letter-spacing:-.045em}.page-head p{margin:7px 0 0;color:var(--mut);font-size:13px}
+.card{box-shadow:0 8px 20px -17px #000b;padding:15px}.card h3{margin:0 0 12px;font-size:16px;letter-spacing:-.015em}
+.stats{gap:9px}.st{text-align:left;padding:11px 12px;background:var(--p)}.st:nth-child(3){background:linear-gradient(135deg,color-mix(in srgb,var(--g) 13%,var(--p)),var(--p) 70%)}.st b{font-size:20px;overflow-wrap:anywhere}.st span{font-size:12px}
+.btn,.btn:active,.btn.p,.btn.p:active{box-shadow:none}.btn{min-height:44px;text-align:center}.btn.p,.btn.p:active{background:var(--g)}.btn:disabled{opacity:.52;cursor:not-allowed}
+.row>*{min-width:0}.row .btn{font-size:13px;overflow-wrap:anywhere}.promo b,.prof{overflow-wrap:anywhere}
+.hello{height:auto;max-width:430px;margin:12vh auto 0;padding:20px;text-align:left;background:var(--p);border:1px solid var(--line);border-radius:var(--r)}
+.mdl[hidden]{display:none}.mdl .box{border:1px solid var(--line);border-radius:var(--r)}.mdl p{overflow-wrap:anywhere}
+@media (min-width:540px){:root{--pad:24px}}
+@media (max-width:355px){:root{--pad:12px}.row .btn{padding-inline:7px}}
+.card h3{display:flex;align-items:center;gap:7px}.card h3 svg{width:18px;height:18px;color:var(--g);flex:none}.card.danger h3 svg{color:#ff9b9b}
+/* Общая палитра CRON Arcade. */
+:root{--bg:#0e111c;--bg2:#101424;--p:#191d2d;--p2:#212538;--p3:#282d42;--line:#343951;--g:#a49aff;--gold:#ffcb78;--btxt:#171229}
+.brandmark{color:#ffe0a2;background:linear-gradient(145deg,#67493b,#292337 80%);border-color:#9c7357}.logo i{color:#ffcb78}
 </style>
 </head>
 <body>
 <div id="app" class="noauth">
-  <header><i class="dot"></i><div class="logo">CRON<i>.</i><small>АДМИН</small></div><div class="idc" id="idc" style="display:none">ID <span class="num" id="uid">—</span></div></header>
+  <header><div class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 15.5 6 8l4.3 2.8L12 5l1.7 5.8L18 8l2 7.5H4ZM6 19h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="logo">CRON<i>.</i><small>Админ-панель</small></div><button class="idc" id="idc" style="display:none" title="Скопировать ID">ID <span class="num" id="uid">—</span></button></header>
   <div class="live" id="live"></div>
   <main id="main"><div id="root"><div class="hello">Загрузка…</div></div></main>
-  <nav id="nav"></nav>
+  <nav id="nav" aria-label="Разделы админ-панели"></nav>
 </div>
-<div id="toast"></div>
-<div class="mdl" id="mdl"><div class="box"><p id="mq"></p><div class="row"><button class="btn" id="mn">Отмена</button><button class="btn r" id="mo">Да</button></div></div></div>
+<div id="toast" role="status"></div>
+<div class="mdl" id="mdl" hidden><div class="box" role="dialog" aria-modal="true" aria-labelledby="mq"><p id="mq"></p><div class="row"><button class="btn" id="mn">Отмена</button><button class="btn r" id="mo">Да</button></div></div></div>
 
 <script>
 const tg = window.Telegram && Telegram.WebApp;
@@ -102,19 +131,23 @@ const hx = c => { c = c.replace('#', ''); return [0, 2, 4].map(i => parseInt(c.s
 const toHex = x => '#' + x.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 const mix = (p, q, t) => { const u = hx(p), w = hx(q); return toHex(u.map((v, i) => v + (w[i] - v) * t)); };
 try {                                    // та же тема, что выбрана в мини-приложении
-  const T = Object.assign({g: '#00e701', bg: '#0f212e', menu: '#0b1822', sh: 40}, JSON.parse(localStorage.getItem('theme') || '{}'));
-  const r = document.documentElement.style, set = (k, v) => r.setProperty(k, v), lum = c => { const [R, G, B] = hx(c); return R * .299 + G * .587 + B * .114; };
+  const T = {g: '#a49aff', bg: '#0e111c', menu: '#101424', sh: 40};
+  const saved = JSON.parse(localStorage.getItem('theme') || '{}');
+  for (const k of ['g', 'bg', 'menu']) if (/^#[0-9a-f]{6}$/i.test(saved[k])) T[k] = saved[k];
+  if (Number.isFinite(saved.sh)) T.sh = Math.max(0, Math.min(100, saved.sh));
+  const r = document.documentElement.style, set = (k, v) => r.setProperty(k, v);
+  const [R, G, B] = hx(T.g).map(n => { n /= 255; return n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4; });
   set('--g', T.g); set('--ghi', mix(T.g, '#ffffff', .28)); set('--g2', mix(T.g, '#000000', .12)); set('--gsh', mix(T.g, '#000000', .35));
-  set('--btxt', lum(T.g) > 140 ? '#0b1822' : '#ffffff'); set('--gglow', mix(T.g, T.bg, .5) + '99');
+  set('--btxt', .2126 * R + .7152 * G + .0722 * B > .179 ? '#000000' : '#ffffff'); set('--gglow', mix(T.g, T.bg, .5) + '99');
   set('--bg', T.bg); set('--bg2', T.menu); set('--p', mix(T.bg, '#ffffff', .07)); set('--p2', mix(T.bg, '#ffffff', .12));
   set('--p3', mix(T.bg, '#ffffff', .19)); set('--line', mix(T.bg, '#ffffff', .22)); set('--sh', T.sh);
+  document.querySelector('meta[name=theme-color]').content = T.menu;
   if (INIT) { try { tg.setHeaderColor(T.menu); tg.setBackgroundColor(T.bg); } catch (e) {} }
 } catch (e) {}
 const TGUSER = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
 const RAWID = TGUSER ? TGUSER.id : '';          // ID, который прислал Telegram в мини-приложение
 let KEY = '';                                    // ключ админа для входа из браузера
-let HASL = false;
-try { KEY = localStorage.getItem('akey') || ''; HASL = !!localStorage.getItem('link'); } catch (e) {}
+try { localStorage.removeItem('akey'); KEY = sessionStorage.getItem('akey') || ''; } catch (e) {}
 const $ = s => document.querySelector(s);
 const val = id => ($('#' + id).value || '').trim();
 const fmt = n => Number(n).toLocaleString('ru-RU').replace(/\u00a0/g, ' ');
@@ -135,12 +168,14 @@ function hdrs() {
 }
 
 async function api(path, body = {}) {
-  let r;
-  try { r = await fetch('/api/admin/' + path, {method: 'POST', headers: hdrs(), body: JSON.stringify(body)}); }
-  catch (e) { throw new Error('Нет связи с сервером'); }
-  let d = {};
-  try { d = await r.json(); } catch (e) {}
-  if (!r.ok) { const er = new Error(ERR[d.error] || ERR.server); er.code = d.error; throw er; }
+  let r, d;
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 28000);
+  try {
+    r = await fetch('/api/admin/' + path, {method: 'POST', headers: hdrs(), body: JSON.stringify(body), signal: ctl.signal});
+    try { d = await r.json(); } catch (_) {}
+  } catch (e) { throw new Error('Нет связи с сервером'); }
+  finally { clearTimeout(timer); }
+  if (!r.ok || !d || typeof d !== 'object') { const er = new Error(ERR[d && d.error] || ERR.server); er.code = d && d.error; throw er; }
   return d;
 }
 
@@ -163,7 +198,7 @@ function toast(m) {
 function copyText(t) {
   const fb = () => {
     const a = document.createElement('textarea'); a.value = t; document.body.appendChild(a); a.select();
-    try { document.execCommand('copy'); toast('📋 Скопировано'); } catch (e) { toast('ID: ' + t); }
+    try { if (!document.execCommand('copy')) throw new Error(); toast('📋 Скопировано'); } catch (e) { toast('ID: ' + t); }
     a.remove();
   };
   try { navigator.clipboard.writeText(t).then(() => toast('📋 Скопировано'), fb); } catch (e) { fb(); }
@@ -174,15 +209,28 @@ function ask(msg) {
   return new Promise(res => {
     const m = $('#mdl');
     $('#mq').textContent = msg;
-    m.classList.add('on');
-    const done = v => { m.classList.remove('on'); $('#mo').onclick = $('#mn').onclick = m.onclick = null; res(v); };
+    const origin = document.activeElement;
+    m.hidden = false; m.classList.add('on');
+    $('#app').inert = true;
+    $('#mn').focus();
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); done(false); }
+      if (e.key === 'Tab') { e.preventDefault(); (document.activeElement === $('#mn') ? $('#mo') : $('#mn')).focus(); }
+    };
+    const done = v => {
+      document.removeEventListener('keydown', onKey);
+      m.classList.remove('on'); m.hidden = true; $('#app').inert = false;
+      $('#mo').onclick = $('#mn').onclick = m.onclick = null;
+      if (origin && origin.isConnected) origin.focus(); res(v);
+    };
+    document.addEventListener('keydown', onKey);
     $('#mo').onclick = () => done(true);
     $('#mn').onclick = () => done(false);
     m.onclick = e => { if (e.target === m) done(false); };
   });
 }
 
-let cur = null, busy = false, MYID = '';
+let cur = null, busy = false, MYID = '', OWNER = false;
 async function run(fn) {
   if (busy) return;
   busy = true;
@@ -190,18 +238,26 @@ async function run(fn) {
   finally { busy = false; }
 }
 
-const TABS = [
-  ['ov', 'Обзор', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>'],
-  ['pl', 'Игроки', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>'],
-  ['pr', 'Промо', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 9a2 2 0 0 0 0 6v3h18v-3a2 2 0 0 1 0-6V6H3z"/><path d="M9 6v12" stroke-dasharray="2 3"/></svg>'],
-  ['mo', 'Ещё', '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>']
-];
+const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const AI = {
+  chart: icon('<path d="M3 20h18M6 17v-6m6 6V5m6 12V8"/>'),
+  users: icon('<circle cx="12" cy="8" r="3.5"/><path d="M4.5 20v-1a5 5 0 0 1 5-5h5a5 5 0 0 1 5 5v1"/>'),
+  pass: icon('<path d="M3 9V6h18v3a3 3 0 0 0 0 6v3H3v-3a3 3 0 0 0 0-6Zm6-3v2m0 3v2m0 3v2"/>'),
+  more: icon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'),
+  list: icon('<rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/>'),
+  alert: icon('<path d="M12 4 2.5 20h19L12 4Zm0 6v4m0 3h.01"/>')
+};
+const TABS = [['ov','Обзор',AI.chart], ['pl','Игроки',AI.users], ['pr','Промо',AI.pass], ['mo','Ещё',AI.more]];
 let TAB = 'ov';
 function setTab(t) {
   TAB = t;
-  const bi = Math.max(0, TABS.findIndex(x => x[0] === t));
-  $('#nav').style.setProperty('--i', bi);
-  $('#nav').innerHTML = TABS.map(x => `<button data-tab="${x[0]}" class="${x[0] === t ? 'on' : ''}">${x[2]}<span>${x[1]}</span></button>`).join('');
+  const nav = $('#nav');
+  if (!nav.children.length) nav.innerHTML = TABS.map(([k, title, icon]) => `<button data-tab="${k}"><span aria-hidden="true">${icon}</span><span>${title}</span></button>`).join('');
+  for (const b of nav.children) {
+    const active = b.dataset.tab === t;
+    b.classList.toggle('on', active);
+    if (active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
   document.querySelectorAll('.tab').forEach(e => e.classList.toggle('on', e.dataset.t === t));
   $('#main').scrollTop = 0;
 }
@@ -213,6 +269,8 @@ document.addEventListener('pointerdown', e => {
   b.appendChild(s); setTimeout(() => s.remove(), 650);
 });
 
+const pageHead = (title, sub) => `<div class="page-head"><h1>${title}</h1><p>${sub}</p></div>`;
+
 function render() {
   const note = (RAWID && String(RAWID) !== String(MYID))
     ? `<div class="card"><p class="note" style="margin:0">Telegram присылает тебя в приложение как ${esc(RAWID)}, сервер связал это с ${esc(MYID)}.</p></div>` : '';
@@ -221,64 +279,68 @@ function render() {
   if (MYID) { $('#idc').style.display = 'flex'; $('#uid').textContent = MYID; $('#idc').onclick = () => copyText(String(MYID)); }
   $('#root').innerHTML = `
   <section class="tab" data-t="ov">
+    ${pageHead('Обзор', 'Статистика клуба и журнал действий.')}
     ${note}
     <div class="stats" id="stats"></div>
-    <div class="card"><h3>📋 Списки</h3>
+    <div class="card"><h3>${AI.list} Списки</h3>
       <div class="row"><button class="btn" data-act="l_top">🏆 Топ</button><button class="btn" data-act="l_new">🆕 Новые</button><button class="btn" data-act="l_log">📜 Журнал</button></div>
       <div id="lst" style="margin-top:12px"></div></div>
   </section>
 
   <section class="tab" data-t="pl">
-    <div class="card"><h3>👤 Игрок</h3>
-      <label>ID или @username</label>
+    ${pageHead('Игроки', 'Найди игрока, чтобы открыть его профиль.')}
+    <div class="card"><h3>${AI.users} Игрок</h3>
+      <label for="t">ID или @username</label>
       <input id="t" autocomplete="off" autocapitalize="off" placeholder="например 26 или @name">
       <div class="row"><button class="btn p" data-act="find">Найти</button></div>
       <div class="prof" id="prof"></div>
       <div id="acts" style="display:none">
-        <label>Сумма, крон</label><input id="amt" inputmode="numeric" placeholder="1000">
+        <label for="amt">Сумма, крон</label><input id="amt" inputmode="numeric" placeholder="1000">
         <div class="row"><button class="btn g" data-act="give">🪄 Выдать</button><button class="btn r" data-act="take">🪓 Отобрать</button></div>
         <div class="row"><button class="btn p" data-act="setbal">🎯 Установить баланс</button><button class="btn r" data-act="reset">♻️ Сбросить</button></div>
-        <label>Бан на сколько минут (0 — навсегда)</label><input id="min" inputmode="numeric" placeholder="0">
+        <label for="min">Бан на сколько минут (0 — навсегда)</label><input id="min" inputmode="numeric" placeholder="0">
         <div class="row"><button class="btn r" data-act="ban">🔨 Забанить</button><button class="btn g" data-act="unban">🕊️ Разбанить</button></div>
-        <label>Личное сообщение игроку</label><textarea id="pm" placeholder="Текст сообщения"></textarea>
+        <label for="pm">Личное сообщение игроку</label><textarea id="pm" placeholder="Текст сообщения"></textarea>
         <div class="row"><button class="btn p" data-act="pm">✉️ Отправить</button></div>
       </div></div>
   </section>
 
   <section class="tab" data-t="pr">
-    <div class="card"><h3>🎟️ Промокоды</h3>
-      <label>Название</label><input id="pn" autocapitalize="characters" placeholder="BONUS">
-      <div class="row"><div><label>Награда, крон</label><input id="pr" inputmode="numeric"></div><div><label>Лимит использований</label><input id="pl" inputmode="numeric"></div></div>
+    ${pageHead('Промокоды', 'Создавай коды и управляй начислениями.')}
+    <div class="card"><h3>${AI.pass} Промокоды</h3>
+      <label for="pn">Название</label><input id="pn" autocapitalize="characters" placeholder="BONUS">
+      <div class="row"><div><label for="pr">Награда, крон</label><input id="pr" inputmode="numeric"></div><div><label for="pl">Лимит использований</label><input id="pl" inputmode="numeric"></div></div>
       <div class="row"><button class="btn p" data-act="promo">Создать</button></div>
       <div id="plist" style="margin-top:12px"></div></div>
     <div class="card"><h3>👥 Всем игрокам</h3>
-      <label>Сумма, крон</label><input id="all" inputmode="numeric" placeholder="500">
+      <label for="all">Сумма, крон</label><input id="all" inputmode="numeric" placeholder="500">
       <div class="row"><button class="btn g" data-act="giveall">🪄 Начислить всем</button><button class="btn r" data-act="takeall">🪓 Отобрать у всех</button></div></div>
   </section>
 
   <section class="tab" data-t="mo">
+    ${pageHead('Управление', 'Рассылки, доступ к панели и служебные действия.')}
     <div class="card"><h3>✉️ Рассылка</h3>
       <textarea id="bc" placeholder="Текст сообщения (всем игрокам)"></textarea>
       <div class="row"><button class="btn p" data-act="broadcast">Отправить всем</button></div></div>
     <div class="card"><h3>👑 Админы</h3>
       <div id="adl"><small style="color:var(--mut)">Загрузка…</small></div>
-      <label>Выдать или снять админку (ID или @username). Это может только владелец.</label>
+      <label for="adt">Выдать или снять админку (ID или @username). Это может только владелец.</label>
       <input id="adt" placeholder="ID или @username" autocomplete="off">
       <div class="row"><button class="btn p" data-act="addadmin">Выдать</button><button class="btn r" data-act="deladmin">Снять</button></div></div>
     <div class="row" style="margin:0 0 12px"><a class="btn" id="back">‹ Вернуться в игру</a></div>
-    <div class="card danger"><h3>💣 Опасная зона</h3>
-      <label>Снесёт ВСЕ аккаунты, включая твой (все зайдут заново с чистого листа). Введи WIPE</label><input id="wp" autocapitalize="characters" autocomplete="off">
-      <div class="row"><button class="btn r" data-act="wipe">Снести БД</button></div></div>
+    ${OWNER ? `<div class="card danger"><h3>${AI.alert} Опасная зона</h3>
+      <label for="wp">Снесёт ВСЕ аккаунты, включая твой (все зайдут заново с чистого листа). Введи WIPE</label><input id="wp" autocapitalize="characters" autocomplete="off">
+      <div class="row"><button class="btn r" data-act="wipe">Снести БД</button></div></div>` : ''}
   </section>`;
   $('#back').onclick = () => { location.href = '/' + location.search + location.hash; };
   setTab(TAB);
 }
 
-async function loadStats() {
-  const d = await api('stats');
-  $('#live').innerHTML = `<i class="pulse"></i><span class="on2">ОНЛАЙН</span><b class="cnt num">${fmt(d.online)}</b><span class="sp"></span><span class="tot">Игроков <b class="num">${fmt(d.total)}</b></span>`;
+async function loadStats(d) {
+  d = d || await api('stats');
+  $('#live').innerHTML = `<i class="pulse"></i><span class="on2">Онлайн</span><b class="cnt num">${fmt(d.online)}</b><span class="sp"></span><span class="tot">Игроков <b class="num">${fmt(d.total)}</b></span>`;
   $('#stats').innerHTML = [['👥', 'Всего', d.total], ['🟢', 'Онлайн', d.online], ['🪙', 'В обороте', d.money],
-    ['👤', 'Игроки', d.tg], ['🚫', 'Баны', d.banned]]
+    ['👤', 'Аккаунты Telegram', d.tg], ['🚫', 'Баны', d.banned]]
     .map(x => `<div class="st"><b>${x[0]} ${fmt(x[2])}</b><span>${x[1]}</span></div>`).join('');
 }
 
@@ -328,7 +390,7 @@ document.addEventListener('click', e => {
   if (!t) return;
   const a = t.dataset.act;
   run(async () => {
-    if (a === 'setkey') { KEY = val('ak'); try { localStorage.setItem('akey', KEY); } catch (e) {} return start(); }
+    if (a === 'setkey') { KEY = val('ak'); try { sessionStorage.setItem('akey', KEY); } catch (e) {} return start(); }
     if (a === 'setbal') {
       if (!needCur()) return;
       const d = await api('setbal', {target: String(cur), amount: val('amt')});
@@ -397,9 +459,11 @@ document.addEventListener('click', e => {
 });
 
 function showKeyForm(msg) {
-  $('#root').innerHTML = `<div class="hello">${msg ? esc(msg) + '<br><br>' : ''}Введи ключ админа<br><br>
-    <input id="ak" type="password" autocomplete="off" placeholder="ключ">
+  $('#root').innerHTML = `<div class="hello">${pageHead('Вход в панель', 'Введи ключ администратора.')}
+    ${msg ? `<p class="note" role="alert">${esc(msg)}</p>` : ''}
+    <label for="ak">Ключ администратора</label><input id="ak" type="password" autocomplete="off" placeholder="Ключ">
     <div class="row"><button class="btn p" data-act="setkey">Войти</button></div></div>`;
+  $('#ak').addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-act="setkey"]').click(); });
 }
 
 let timer = 0;
@@ -407,14 +471,15 @@ async function start() {
   if (!INIT && !KEY) return showKeyForm();
   try {
     const st = await api('stats');
+    OWNER = !!st.owner;
     MYID = st.me || '';                 // настоящий ID, как его видит сервер (при входе по ключу его нет)
     render();
-    loadStats(); loadPromos(); loadAdmins().catch(() => {});
+    await loadStats(st); loadPromos().catch(e => toast(e.message)); loadAdmins().catch(() => {});
     if (!timer) timer = setInterval(() => { if (!document.hidden) loadStats().catch(() => {}); }, 30000);
   } catch (e) {
     if (!INIT && (e.code === 'forbidden' || e.code === 'rate')) {
       const hadKey = !!KEY;
-      if (e.code === 'forbidden') { KEY = ''; try { localStorage.removeItem('akey'); } catch (_) {} }
+      if (e.code === 'forbidden') { KEY = ''; try { sessionStorage.removeItem('akey'); } catch (_) {} }
       return showKeyForm(e.code === 'rate' || hadKey ? e.message : '');
     }
     let extra = '';
