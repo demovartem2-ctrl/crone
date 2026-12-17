@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101424">
+<meta name="theme-color" content="#0e151a">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 48 48%27%3E%3Crect width=%2748%27 height=%2748%27 rx=%2712%27 fill=%27%23101e29%27/%3E%3Cpath d=%27m10 33 3-16 7 6 4-12 4 12 7-6 3 16H10Zm5 5h18%27 fill=%27none%27 stroke=%27%2362efd1%27 stroke-width=%273%27 stroke-linejoin=%27round%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
 <title>CRON</title>
 <script async src="https://telegram.org/js/telegram-web-app.js" onload="window.__tgl&&__tgl()"></script>
@@ -548,12 +548,51 @@ main{overflow-anchor:none}
 @media(min-width:570px){.ggrid{grid-template-columns:repeat(4,minmax(0,1fr))}.gc,.gc:last-child:nth-child(odd){height:144px}.lobby-head .hero-art{right:12px}}
 @media(max-width:355px){.gc,.gc:last-child:nth-child(odd){padding-inline:7px}.gc-copy{padding-right:12px}.gc-arrow{right:5px}.avt{width:35px;min-width:35px;height:35px}}
 @media(prefers-reduced-motion:reduce){.gc .game-art{transform:none!important}.cell.reveal,.cell.reveal svg,#main.in>*{animation:none!important}.rocket-field #rship{will-change:auto}}
+/* CRON / СЕКТОР */
+:root{--pad:16px;--text:#f2f6f7;--mut:#b2bec6;--dim:#a1aeb7;--r:13px}
+#app{max-width:740px;border-inline:1px solid #ffffff0b}
+#app>header{min-height:64px;gap:8px;padding:10px var(--pad);background:var(--bg2);border-bottom-color:#ffffff16}
+#app>header .brand{gap:9px;min-width:0}
+#app>header .brandmark{width:37px;height:37px;border:1px solid color-mix(in srgb,var(--g) 48%,transparent);border-radius:11px;background:color-mix(in srgb,var(--g) 13%,var(--bg2));color:var(--g);box-shadow:none}
+#app>header .brandmark svg{width:22px;height:22px}
+#app>header .logo{color:var(--text);font-size:20px;letter-spacing:.065em;line-height:1}.logo small{font:650 8px/1.5 ui-monospace,monospace;letter-spacing:.17em;color:#aab8bf}
+#app>header .bal{border:1px solid #ffffff21;border-radius:11px;background:#ffffff0b;height:36px;padding:0 10px;box-shadow:none;color:var(--text);max-width:40%;white-space:nowrap}#app>header .bal svg{color:var(--g);flex:none}#app>header .bal #bal{overflow:hidden;text-overflow:ellipsis}
+#app>header .idc{height:36px;background:none;border-color:#ffffff18;color:var(--mut);padding-inline:7px;cursor:pointer}
+#app>header .avt{width:36px;height:36px;min-width:36px;border-radius:10px;background:color-mix(in srgb,var(--avatar,#70bca7) 33%,var(--bg2));box-shadow:none}
+#app>.live{min-height:28px;background:var(--bg2);border-bottom:1px solid #ffffff12;padding-inline:var(--pad);font-size:10px;letter-spacing:.02em}
+#app>main{padding:14px var(--pad) 16px;scrollbar-color:#506065 transparent}
+#nav{background:var(--bg2);border-top-color:#ffffff1a;box-shadow:none;padding-inline:7px}
+#nav button{min-height:57px;background:none;color:#b1bec3;font-weight:650;font-size:11px}
+#nav button.on{color:var(--g)}#nav button .nav-icon{border-radius:8px;width:33px;height:28px}#nav button.on .nav-icon{background:color-mix(in srgb,var(--g) 12%,transparent)}
+#nav::before{display:none}
+.sector-hero{position:relative;isolation:isolate;overflow:hidden;min-height:174px;display:grid;align-items:center;padding:17px 16px;border:1px solid #46746e;border-radius:16px;background:linear-gradient(96deg,#111e24 15%,#162e33 60%,#234349 100%);margin-bottom:10px;color:#f4fffb}
+.sector-blueprint{position:absolute;width:62%;height:auto;max-height:100%;right:0;bottom:0;z-index:-1;pointer-events:none}
+.sector-hero-copy{max-width:65%}.sector-kicker{display:flex;align-items:center;gap:6px;margin-bottom:6px;color:#a9c5c6;font:700 9px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.16em}.sector-kicker i{width:7px;height:7px;border-radius:50%;border:1px solid #8cebc3;background:#45846e}.sector-hero h1{margin:0;font:850 clamp(28px,8.35vw,47px)/.98 system-ui,sans-serif;letter-spacing:-.061em;text-wrap:balance}.sector-hero p{margin:8px 0 12px;color:#ccdedb;font-size:11px;max-width:190px;line-height:1.35}
+.sector-launch{background:#a6f3d9;color:#102624;border-radius:8px;display:inline-flex;gap:8px;align-items:center;justify-content:center;min-height:40px;padding:0 10px;font-size:11px;font-weight:800;text-align:left}.sector-launch span{font-size:14px}.sector-launch:hover{background:#d3fbec}
+.sector-quick{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 19px}
+.sector-quick button{min-width:0;min-height:60px;display:flex;align-items:center;gap:8px;text-align:left;border:1px solid #ffffff19;border-radius:11px;background:color-mix(in srgb,var(--bg) 93%,#fff);padding:7px 8px}
+.sector-quick button>i{flex-shrink:0;width:26px;height:28px;border-radius:7px;background:color-mix(in srgb,var(--g) 12%,var(--bg2));color:var(--g);display:grid;place-items:center}.sector-quick svg{width:15px;height:15px}.sector-quick b,.sector-quick small{display:block;overflow-wrap:anywhere;line-height:1.26}.sector-quick b{font-size:12px;color:var(--text)}.sector-quick small{color:var(--mut);font-size:10px;margin-top:3px}
+.sector-heading{display:flex;align-items:end;justify-content:space-between;gap:8px;margin:0 0 10px}.sector-heading h2{color:var(--text);font:800 22px/1.05 system-ui,sans-serif;letter-spacing:-.04em;margin:0;text-transform:none}.sector-heading .sector-kicker{color:var(--mut);margin-bottom:4px}
+.sector-filters{display:flex;gap:3px;align-items:center;border:1px solid #ffffff1a;border-radius:10px;padding:3px;background:color-mix(in srgb,var(--bg) 95%,#fff)}.sector-filters button{min-height:36px;border-radius:7px;font-size:11px;white-space:nowrap;padding:0 8px;color:var(--mut)}.sector-filters button[aria-pressed=true]{background:color-mix(in srgb,var(--g) 18%,var(--bg2));color:var(--text);font-weight:750}.sector-filters span:not(:empty){color:var(--g);font:700 9px ui-monospace,monospace;margin-left:2px}
+.sector-games{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.sector-tile{min-width:0;position:relative;isolation:isolate;border:1px solid color-mix(in srgb,var(--zone) 24%,var(--bg));border-radius:12px;background:color-mix(in srgb,var(--zone) 8%,var(--bg));overflow:hidden}.sector-game{display:block;width:100%;height:100%;min-height:130px;text-align:left;position:relative;padding:0}.sector-game::after{content:'';position:absolute;inset:auto 0 37px;height:1px;background:linear-gradient(90deg,transparent 4%,color-mix(in srgb,var(--zone) 28%,transparent),transparent 96%);pointer-events:none}
+.sector-index{position:absolute;left:8px;top:9px;font:650 10px/1 ui-monospace,monospace;color:color-mix(in srgb,var(--zone) 58%,#fff)}.sector-art{display:grid;place-items:center;height:92px;margin-top:-3px;background:radial-gradient(ellipse at 47% 60%,color-mix(in srgb,var(--zone) 14%,transparent),transparent 60%);pointer-events:none}.sector-art svg{width:96px;height:85px;max-width:100%;filter:drop-shadow(0 4px 4px #0005);transition:transform .19s ease}
+.sector-copy{display:grid;gap:3px;margin:0 22px 9px 9px}.sector-copy b{font:780 14px/1.12 system-ui,sans-serif;color:var(--text);overflow-wrap:anywhere}.sector-copy small{color:var(--mut);font-size:10px;line-height:1.2}.sector-arrow{position:absolute;right:9px;bottom:11px;color:var(--zone);font:600 15px/1 system-ui,sans-serif}
+.sector-star{position:absolute;z-index:2;right:1px;top:1px;width:44px;height:44px;display:grid;place-items:center;color:#b9c9cf;padding:0}.sector-star[aria-pressed=true]{color:#ffe49e}.sector-star[aria-pressed=true] path{fill:#ffe49e}.sector-online{position:absolute;top:22px;left:8px;display:flex;align-items:center;gap:4px;font-size:9px;color:#d9ebe5;pointer-events:none}.sector-online.z{display:none}.sector-online i{width:4px;height:4px;background:#81edbb;border-radius:50%}
+.sector-empty{grid-column:1/-1;border:1px dashed #ffffff30;background:#ffffff06;padding:20px;border-radius:13px}.sector-empty p{margin:4px 0 12px;font-size:12px;color:var(--mut)}
+.sector-feed-head{margin-top:22px}#feed .trk{animation:none}.sector-rules{margin:-1px 0 10px;padding:2px 9px;border:1px solid #ffffff1e;border-radius:9px;color:var(--mut);font-size:12px}.sector-rules summary{cursor:pointer;min-height:40px;line-height:40px;font-weight:700;color:var(--text)}.sector-rules p{margin:0 0 10px}
+.gh{border-bottom:1px solid #ffffff16;padding:0 0 8px;margin-bottom:7px}.gh h1,.page-head h1{letter-spacing:-.045em}.card{border-color:#ffffff1a;background:color-mix(in srgb,var(--bg) 93%,#fff);box-shadow:none}.rocket-stage{--flight:#a1f2de;border-radius:14px}.inp:focus{border-color:var(--g)}
+.sector-game:focus-visible,.sector-star:focus-visible,.sector-filters button:focus-visible,.sector-quick button:focus-visible,.sector-launch:focus-visible,.sector-rules summary:focus-visible{outline:2px solid var(--g);outline-offset:-3px}
+@media (hover:hover){.sector-game:hover .sector-art svg{transform:translateY(-3px)}.sector-tile:hover,.sector-quick button:hover{border-color:color-mix(in srgb,var(--g) 55%,var(--bg))}}
+@media (min-width:560px){:root{--pad:23px}.sector-games{grid-template-columns:repeat(4,minmax(0,1fr))}.sector-hero{min-height:191px}.sector-hero-copy{max-width:67%}.sector-hero p{max-width:none}.sector-blueprint{width:53%;max-height:115%}}
+@media (max-width:355px){:root{--pad:10px}#app>header .idc{display:none}.sector-hero{min-height:161px;padding-inline:12px}.sector-copy b{font-size:12px}.sector-quick small{font-size:9px}.sector-heading h2{font-size:20px}}
+@media (prefers-reduced-motion:reduce){.sector-art svg{transition:none!important}}
+
 </style>
 </head>
 <body>
 <div id="app">
   <header>
-    <div class="brand"><div class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 15.5 6 8l4.3 2.8L12 5l1.7 5.8L18 8l2 7.5H4ZM6 19h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="logo">CRON<i>.</i><small>Аркада</small></div><i class="dot" id="conn" role="img" aria-label="Связь с сервером"></i></div>
+    <div class="brand"><div class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 15.5 6 8l4.3 2.8L12 5l1.7 5.8L18 8l2 7.5H4ZM6 19h12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="logo">CRON<i>.</i><small>СЕКТОР</small></div><i class="dot" id="conn" role="img" aria-label="Связь с сервером"></i></div>
     <button class="bal num" id="balbox" data-go="bonus" title="Перейти к бонусам"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><path d="M10 8v8m5-8-4 4 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span><small>Баланс, крон</small><span id="bal">0</span></span></button>
     <div class="idc" id="idc">ID <span class="num" id="uid">—</span></div>
     <button class="avt" id="avt" data-go="profile" aria-label="Открыть профиль">?</button>

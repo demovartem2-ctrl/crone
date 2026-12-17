@@ -1,6 +1,7 @@
 /* ---------- тема ---------- */
-const DEFAULT_THEME = 'Аркада';
+const DEFAULT_THEME = 'Сектор';
 const PRESETS = {
+  'Сектор': {g: '#a6f3d9', bg: '#10181e', menu: '#0e151a', art: '#a6f3d9'},
   'Аркада': {g: '#a49aff', bg: '#0e111c', menu: '#101424'},
   'Мята': {g: '#62efd1', bg: '#101e29', menu: '#0c161f'},
   'Классика': {g: '#00e701', bg: '#0f212e', menu: '#0b1822'},
@@ -154,6 +155,7 @@ let navPing = 0;
 function go(r) {
   if (S.busy) return; // Перерисовка прервала бы сцену и обработку уже принятой ставки.
   if (S.route === 'rocket') rocketStop();
+  if (Object.hasOwn(TITLES,r)) { sectorLast = r; sectorSave(); }
   S.route = r; drawNav(); sfx.click();
   const m = $('#main'); m.scrollTop = 0; m.classList.remove('in'); void m.offsetWidth; m.classList.add('in');
   clearTimeout(navPing); navPing = setTimeout(pingNow, 180);
@@ -163,7 +165,7 @@ function go(r) {
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) go(g.dataset.go);
 });
-const head = (k, sub) => `<div class="gh"><button class="back" data-go="lobby" aria-label="Вернуться к играм">${I.back}</button><div><h1>${TITLES[k]}</h1><small>${esc(sub)}</small></div><span class="gh-art" aria-hidden="true">${gameArt(k)}</span></div>`;
+const head = (k, sub) => `<div class="gh"><button class="back" data-go="lobby" aria-label="Вернуться к играм">${I.back}</button><div><h1>${TITLES[k]}</h1><small>${esc(sub)}</small></div><span class="gh-art" aria-hidden="true">${gameArt(k)}</span></div><details class="sector-rules"><summary>Как играть</summary><p>${SECTOR_TIPS[k]}</p></details>`;
 
 /* ---------- ставка ---------- */
 function betBox() {
@@ -284,24 +286,74 @@ function paintOnline() {
   const g = (S.me && S.me.games) || {};
   document.querySelectorAll('[data-onl]').forEach(el => { const n = g[el.dataset.onl] || 0; el.classList.toggle('z', !n); el.lastChild.textContent = onlTxt(n); });
 }
-function vLobby() {
-  const g = S.me.games || {};
-  const cont = S.me.mines ? `<button class="cont" data-go="mines"><span class="ci">${gameArt('mines')}</span><div style="flex:1"><b>Продолжить игру в Мины</b><small>Ставка ${fmt(S.me.mines.bet)} · открыто ${S.me.mines.opened.length}</small></div><span class="btn g s" style="pointer-events:none">Играть</span></button>` : '';
-  $('#main').innerHTML = `
-  <section class="lobby-head" aria-labelledby="lobby-title">
-    <span class="hero-art" aria-hidden="true">${HERO_ART}</span>
-    <span class="eyebrow">CRON Arcade</span>
-    <h1 id="lobby-title">Игровой зал</h1>
-    <p>Игры на виртуальные кроны. Без пополнений и вывода.</p>
-  </section>
-  ${cont}
-  <div class="sech"><h2>Все игры</h2><span class="section-count">${GAMES.length} игр</span></div>
-  <div class="ggrid">${GAMES.map(x => `<button class="gc" data-go="${x.k}"><div class="art" aria-hidden="true">${gameArt(x.k)}</div><span class="onl ${g[x.k] ? '' : 'z'}" data-onl="${x.k}"><i></i>${onlTxt(g[x.k] || 0)}</span>${x.k === 'rocket' ? '<span class="gc-new">НОВАЯ</span>' : ''}<span class="gc-copy"><b>${x.t}</b><small>${x.s}</small></span><span class="gc-arrow" aria-hidden="true">${I.next}</span></button>`).join('')}</div>
-  ${HIST.length ? `<div class="sech"><h2>Недавние игры</h2></div><div class="recent">${HIST.slice(0, 8).map(x => `<span class="${x.w ? 'w' : 'l'}">${esc(x.g)} ${esc(x.t)}</span>`).join('')}</div>` : ''}
-  <div class="sech"><h2>Лента выигрышей</h2></div>
-  <div class="feed" id="feed" tabindex="0" aria-label="Лента крупных выигрышей">${feedHTML()}</div>
-  <p class="note page-note">Кроны — виртуальная валюта. Вывода нет.</p>`;
+/* ---------- CRON / Сектор ---------- */
+const SECTOR_MARK = `<svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3.5 14.6 9l6.1.8-4.5 4.3 1.1 6-5.3-2.9-5.3 2.9 1.1-6-4.5-4.3L9.4 9Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`;
+const SECTOR_TIPS = {
+  mines: 'Выбери число мин и открой клетку. После безопасного хода можно забрать выигрыш. Мина завершит раунд без выплаты.',
+  fish: 'Забрось удочку: выплата зависит от улова. Не каждый улов принесёт кроны.',
+  wheel: 'Запусти колесо. Сектор, на котором оно остановится, определит множитель выплаты.',
+  upgrader: 'Задай шанс на успех. Чем ниже шанс, тем выше возможный множитель.',
+  basket: 'Сделай бросок в кольцо. При попадании игра начислит выплату.',
+  football: 'Ударь по воротам. Если забьёшь гол, получишь выплату.',
+  rocket: 'После старта множитель растёт. Нажми «Забрать» до краша. Результат и момент выплаты определяет сервер.',
+  dice: 'Брось кубик. Удачный результат приносит выплату.'
+};
+let sectorFav = [], sectorLast = '', sectorFilter = 'all';
+const sectorStoreKey = () => 'cron_sector_' + S.me.user.id;
+function sectorLoad() {
+  sectorFav = []; sectorLast = ''; sectorFilter = 'all';
+  try {
+    const o = JSON.parse(localStorage.getItem(sectorStoreKey()) || '{}');
+    if (Array.isArray(o.fav)) sectorFav = [...new Set(o.fav.filter(k => Object.hasOwn(TITLES,k)))];
+    if (Object.hasOwn(TITLES,o.last)) sectorLast = o.last;
+  } catch (_) {}
 }
+function sectorSave() { try { localStorage.setItem(sectorStoreKey(),JSON.stringify({fav:sectorFav,last:sectorLast})); } catch (_) {} }
+const sectorPanel = `<svg class="sector-blueprint" viewBox="0 0 218 157" fill="none" aria-hidden="true"><defs><linearGradient id="sf" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#e4faff"/><stop offset=".40" stop-color="#91decf"/><stop offset="1" stop-color="#397e76"/></linearGradient><pattern id="se-grid" width="13" height="13" patternUnits="userSpaceOnUse"><path d="M0 13V0h13" stroke="#b6fce9" stroke-opacity=".14" stroke-width=".8"/></pattern></defs><path d="M18 10H218V157H18Z" fill="url(#se-grid)"/><g stroke="#a8f4e0"><circle cx="145" cy="79" r="58" opacity=".17"/><circle cx="145" cy="79" r="43" opacity=".20" stroke-dasharray="3 4"/><path d="M145 14v130M80 79h130M42 131h33m-23 6h13m127-108h18m-9-9v18" opacity=".35"/><path d="m61 131 51-42m-35 45 37-31m-23 37 31-31" opacity=".60"/><path d="M111 107c-9 5-11 13-9 17 10-1 16-5 19-13" fill="#81e4b7" stroke="#a6ffc9"/><path d="M127 76c-12 0-23 6-29 17l19-3 5 4m28 0c-1 12-10 21-22 26l4-16-2-5" fill="#4c8f89" stroke-linejoin="round"/><path d="M112 98c3-10 9-22 21-34 11-11 25-16 41-17-2 17-11 32-21 41-9 9-21 15-33 19Z" fill="url(#sf)" stroke="#d7fff1" stroke-width="1.3"/><path d="M158 51c2 6 6 10 12 13m-53 26 12 11" stroke="#234752" stroke-opacity=".72"/><circle cx="145" cy="75" r="8" fill="#193e44" stroke="#f1fff5" stroke-width="1.5"/><path d="m142 77 5-6" stroke="#81e4cf" stroke-linecap="round"/></g><g fill="#a9e3d5" font-size="6" font-family="monospace" letter-spacing="1"><text x="184" y="137">R–08</text><text x="191" y="49">01</text></g></svg>`;
+function sectorTiles() {
+  const b = $('#sector-games'); if (!b) return;
+  const games = GAMES.filter(x => sectorFilter === 'all' || sectorFav.includes(x.k));
+  const online = S.me.games || {};
+  b.innerHTML = games.map(x => {
+    const n = GAMES.indexOf(x) + 1, starred = sectorFav.includes(x.k);
+    return `<article class="sector-tile" style="--zone:${x.ac || '#93ead0'}"><button type="button" class="sector-game" data-go="${x.k}"><span class="sector-index">${String(n).padStart(2,'0')}</span><span class="sector-art">${gameArt(x.k)}</span><span class="sector-copy"><b>${x.t}</b><small>${x.s}</small></span><i class="sector-arrow" aria-hidden="true">↗</i></button><button type="button" class="sector-star" data-sector-star="${x.k}" aria-label="В избранном: ${x.t}" aria-pressed="${starred}">${SECTOR_MARK}</button><span class="sector-online ${online[x.k] ? '' : 'z'}" data-onl="${x.k}"><i></i>${onlTxt(online[x.k] || 0)}</span></article>`;
+  }).join('') || `<div class="sector-empty"><b>Здесь будут любимые игры</b><p>Нажми звёздочку на карточке игры, чтобы добавить её сюда.</p><button class="btn s" type="button" data-sector-filter="all">Показать все игры</button></div>`;
+  document.querySelectorAll('.sector-filters button').forEach(el => el.setAttribute('aria-pressed',String(sectorFilter === el.dataset.sectorFilter)));
+  $('#sector-fav-count').textContent = sectorFav.length || '';
+}
+function vLobby() {
+  const active = S.me.mines;
+  const last = sectorLast && TITLES[sectorLast];
+  $('#main').innerHTML = `
+    <section class="sector-hero" aria-labelledby="lobby-title">
+      ${sectorPanel}<div class="sector-hero-copy"><span class="sector-kicker"><i></i> ИГРОВОЙ ЗАЛ</span><h1 id="lobby-title">К старту</h1><p>«Ракета» · забери кроны до краша</p><button type="button" class="sector-launch" data-go="rocket">Открыть «Ракету» <span aria-hidden="true">↗</span></button></div>
+    </section>
+    <div class="sector-quick"><button type="button" data-go="${active ? 'mines' : last ? sectorLast : 'mines'}"><i aria-hidden="true">${I.home}</i><span><b>${active ? 'Продолжить «Мины»' : last ? last : 'Открыть «Мины»'}</b><small>${active ? 'Раунд в процессе' : last ? 'Последняя открытая игра' : 'Открывай клетки'}</small></span></button><button type="button" id="sector-bonus" data-go="bonus"><i aria-hidden="true">${I.gift}</i><span><b>Бонус</b><small>${S.me.daily.left <= 0 ? '+' + fmt(S.me.daily.reward) + ' крон доступно' : 'Следующий через ' + fmtLeft(S.me.daily.left)}</small></span></button></div>
+    <div class="sector-heading"><div><span class="sector-kicker">КАТАЛОГ</span><h2>Игры</h2></div><div class="sector-filters" aria-label="Фильтр игр"><button type="button" data-sector-filter="all" aria-pressed="true">Все</button><button type="button" data-sector-filter="fav" aria-pressed="false">Избранное <span id="sector-fav-count"></span></button></div></div>
+    <div id="sector-games" class="sector-games"></div>
+    <div class="sector-heading sector-feed-head"><div><span class="sector-kicker">АКТИВНОСТЬ</span><h2>Лента выигрышей</h2></div></div>
+    <div class="feed" id="feed" tabindex="0" aria-label="Лента крупных выигрышей">${feedHTML()}</div>
+    <p class="note page-note">Кроны — виртуальная валюта. Без пополнений и вывода.</p>`;
+  sectorTiles();
+}
+function sectorUpdateBonus() {
+  const el = $('#sector-bonus small'); if (!el) return;
+  const d = S.me.daily;
+  el.textContent = d.left <= 0 ? '+' + fmt(d.reward) + ' крон доступно' : 'Следующий через ' + fmtLeft(d.left);
+}
+document.addEventListener('click', e => {
+  const star = e.target.closest('[data-sector-star]'), filter = e.target.closest('[data-sector-filter]');
+  if (star) {
+    const k=star.dataset.sectorStar;
+    if (sectorFav.includes(k)) sectorFav=sectorFav.filter(x=>x!==k); else sectorFav.push(k);
+    sectorSave(); sectorTiles();
+    ($('#sector-games [data-sector-star="' + k + '"]') || $('.sector-filters [data-sector-filter="fav"]'))?.focus({preventScroll:true});
+  } else if (filter) {
+    sectorFilter=filter.dataset.sectorFilter; sectorTiles();
+    $('.sector-filters [aria-pressed="true"]')?.focus({preventScroll:true});
+  }
+});
+
 function vBonus() {
   const ref = S.me.ref;
   $('#main').innerHTML = `${pageHead('Бонусы', 'Бесплатные способы получить кроны.')}
@@ -325,7 +377,7 @@ function vBonus() {
   });
 }
 let dailyUntil = 0;
-function setDaily(d) { S.me.daily = d; dailyUntil = Date.now() + d.left * 1000; }
+function setDaily(d) { S.me.daily = d; dailyUntil = Date.now() + d.left * 1000; sectorUpdateBonus(); }
 function fmtLeft(s) { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h} ч ${m} мин` : `${Math.max(1, m)} мин`; }
 function drawDaily() {
   const el = $('#daily'); if (!el) return; const d = S.me.daily, cf = S.cfg.daily || {base: 100, step: 50};
@@ -404,6 +456,7 @@ function vProfile() {
   ${HIST.length ? `<div class="card"><div class="lbl"><span>Последние игры</span></div>${HIST.slice(0, 8).map(x => `<div class="hist ${x.w ? 'w' : 'l'}"><span>${esc(x.g)}</span><b>${esc(x.t)}</b></div>`).join('')}</div>` : ''}
   ${S.me.guest ? '<div class="card"><p class="note" style="margin:0">Аккаунт хранится в этом браузере. Если потеряешь сессию браузера, гостевой аккаунт не восстановить. Для отдельного аккаунта Telegram открой бота.</p></div>' : ''}
   <div class="card"><div class="lbl"><span>Оформление</span></div>
+    <p class="note" style="margin:0 0 8px">Выбери «Сектор» для новой палитры или оставь свои цвета.</p>
     <div class="themes">${Object.entries(PRESETS).map(([n, p]) => `<button data-th="${n}" title="${n}" aria-label="Тема: ${n}" aria-pressed="${TH.g === p.g && TH.bg === p.bg}" style="background:${p.g}" class="${TH.g === p.g && TH.bg === p.bg ? 'on' : ''}"></button>`).join('')}</div>
     <div class="cp"><span>Кнопки и акцент</span><input type="color" aria-label="Кнопки и акцент" id="c_g" value="${TH.g}"></div>
     <div class="cp"><span>Меню (шапка и навигация)</span><input type="color" aria-label="Цвет меню" id="c_menu" value="${TH.menu}"></div>
@@ -1071,7 +1124,7 @@ async function boot() {
   loaded = true;
   try {
   S.cfg = S.me.config; setDaily(S.me.daily); S.bet = Math.max(S.cfg.min_bet, S.cfg.presets[2] || 100);
-  loadLocal();
+  loadLocal(); sectorLoad();
   $('#uid').textContent = S.me.user.display_id; setBal(S.me.user.balance, false);
   { const nm = S.me.user.username ? '@' + S.me.user.username : 'ID ' + S.me.user.display_id; let h = 0; for (const ch of nm) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
     const av = $('#avt'); av.textContent = Array.from(S.me.user.username || '#')[0].toUpperCase(); av.style.setProperty('--avatar', AVC[h % AVC.length]); }
@@ -1084,6 +1137,7 @@ async function boot() {
     const prev = S.me.daily.left;
     S.me.daily.left = Math.max(0, Math.ceil((dailyUntil - Date.now()) / 1000));
     if (S.route === 'bonus' && (S.me.daily.left === 0 || Math.ceil(prev / 60) !== Math.ceil(S.me.daily.left / 60))) drawDaily();
+    if (S.route === 'lobby' && (!S.me.daily.left || Math.ceil(prev / 60) !== Math.ceil(S.me.daily.left / 60))) sectorUpdateBonus();
     if (!S.me.daily.left) drawNav();
   };
   setInterval(tick, 1000);
