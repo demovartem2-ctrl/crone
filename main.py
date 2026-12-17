@@ -3,6 +3,7 @@ import collections
 import hashlib
 import hmac
 import html
+import math
 import json
 import logging
 import os
@@ -78,16 +79,13 @@ allowed_chats: set = set()                # чат + канал
 # У остальных игроков панели нет, и открыть её они не могут.
 ADMIN_USERNAMES = {ADMIN_USERNAME.lower()}
 # Вход в админку из браузера (без Telegram): ключ вводится один раз на странице /admin.
-# Задай свой ключ переменной ADMIN_KEY на Render. Если не задан, ключ выводится в логи при запуске.
+# Задай отдельный постоянный ключ переменной ADMIN_KEY на Render.
 ADMIN_KEY = _clean(os.environ.get("ADMIN_KEY", "")) or hashlib.sha256(b"admin:" + TOKEN.encode()).hexdigest()[:20]
 
 # Жёсткая привязка «ID из мини-аппа -> настоящий ID». Переменная ID_ALIAS на Render: 5:26,7:31
 FIXED_ALIASES = {int(a): int(b) for a, b in
                  re.findall(r"(-?\d+)\s*:\s*(-?\d+)", os.environ.get("ID_ALIAS", "5:26"))}
 
-# Одноразовая полная очистка при запуске. Метка хранится в БД: пока она не меняется — очистка повторно не запускается.
-# Хочешь снести всё ещё раз — поменяй строку и перезапусти.
-WIPE_TAG = "wipe-2026-12-06"
 
 START_BALANCE = 1000
 MIN_BET = 10
@@ -135,7 +133,7 @@ def mark_online(uid: int):
 
 
 # Кто сейчас в какой игре: клиент присылает свой экран с пингом. Показываем только настоящие цифры.
-GAME_KEYS = ("mines", "fish", "wheel", "upgrader", "basket", "football", "dice")
+GAME_KEYS = ("mines", "fish", "wheel", "upgrader", "basket", "football", "rocket", "dice")
 game_seen: dict = {}      # uid -> (игра, время)
 
 
@@ -388,6 +386,7 @@ async def wipe_all():
     Каждый, кто зайдёт после этого, получает новый чистый аккаунт со своим ID (админ — тоже, по username/ID)."""
     async with db_pool.acquire() as c:
         async with c.transaction():
+            await c.execute("DELETE FROM rocket_games")
             await c.execute("DELETE FROM mines_games")
             await c.execute("DELETE FROM snake_games")
             await c.execute("DELETE FROM user_promo_uses")
@@ -437,15 +436,11 @@ async def init_db():
                         "exp TIMESTAMPTZ NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS dev_sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, "
                         "created_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("DROP TABLE IF EXISTS login_sessions")
-        await c.execute("DROP TABLE IF EXISTS logins")
-        await c.execute("DROP TABLE IF EXISTS guest_accounts")
         await c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS ref_by BIGINT")
         await c.execute("CREATE TABLE IF NOT EXISTS admin_log (id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT NOW(), "
                         "admin_id BIGINT, action TEXT, target BIGINT, detail TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("DELETE FROM admins")          # старая таблица: больше не используется
         await c.execute("CREATE TABLE IF NOT EXISTS snake_games (user_id BIGINT PRIMARY KEY, bet BIGINT NOT NULL, "
                         "steps INT NOT NULL DEFAULT 0)")
         await c.execute("CREATE TABLE IF NOT EXISTS extra_admins (user_id BIGINT PRIMARY KEY, added_by BIGINT, "
@@ -454,14 +449,7 @@ async def init_db():
                         "amount BIGINT, fee BIGINT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT NOW())")
         for r in await c.fetch("SELECT user_id FROM extra_admins"):
             admin_cache.add(int(r["user_id"]))
-        done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
     await load_aliases()
-    if done != WIPE_TAG:
-        log.warning("Выполняю полную очистку базы (%s)", WIPE_TAG)
-        await wipe_all()
-        async with db_pool.acquire() as c:
-            await c.execute("INSERT INTO app_meta (k, v) VALUES ('wipe', $1) "
-                            "ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", WIPE_TAG)
 
 
 async def touch_user(uid: int, username: Optional[str]):
@@ -582,7 +570,9 @@ async def set_balance(uid: int, value: int):
 async def reset_user(uid: int):
     async with db_pool.acquire() as c:
         async with c.transaction():
+            await c.fetchval("SELECT user_id FROM users WHERE user_id=$1 FOR UPDATE", uid)
             await c.execute("DELETE FROM mines_games WHERE user_id=$1", uid)
+            await c.execute("DELETE FROM rocket_games WHERE user_id=$1", uid)
             return await c.fetchval(
                 "UPDATE users SET balance=$1, spent=0, streak=0, last_daily=NULL WHERE user_id=$2 RETURNING balance",
                 START_BALANCE, uid)
@@ -2264,6 +2254,10 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
 def public_config() -> dict:
     return {
         "min_bet": MIN_BET,
+        "rocket": {"rate": ROCKET_RATE, "max": ROCKET_MAX / 100},
+        "max_amount": MAX_AMOUNT,
+        "links": {"chat": CHAT_URL, "channel": CHANNEL_URL, "support": f"https://t.me/{ADMIN_USERNAME}"},
+        "transfer": {"fee": TRANSFER_FEE_PCT, "min_spent": TRANSFER_MIN_SPENT},
         "presets": list(BET_PRESETS),
         "mines_levels": list(MINES_LEVELS),
         "mines_buff": MINES_BUFF,
@@ -2807,10 +2801,93 @@ def _page(path: Path):
             log.error("страница %s: %s", path.name, e)
             return web.Response(text=f"Ошибка сборки страницы: {e}", status=500)
         resp = web.Response(text=text, content_type="text/html", charset="utf-8",
-                            headers={"Cache-Control": "no-cache"})
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         resp.enable_compression()          # страница в 3-4 раза меньше: быстрее открывается на мобильном
         return resp
     return handler
+
+
+ROCKET_RATE = .00023  # экспоненциальный рост за миллисекунду
+ROCKET_MAX = 2000    # x20.00
+
+
+def rocket_crash_point():
+    return min(ROCKET_MAX, int(97 / max(rng.random(), 1e-12)))
+
+
+def rocket_deadline_ms(crash: int) -> float:
+    return math.log(max(100, crash) / 100) / ROCKET_RATE
+
+
+async def rocket_round(uid: int, body: dict, op: str) -> dict:
+    async with db_pool.acquire() as c, c.transaction():
+        user = await c.fetchrow("SELECT balance, spent FROM users WHERE user_id=$1 FOR UPDATE", uid)
+        if not user:
+            raise ApiError("not_found")
+        balance, spent = user["balance"], user["spent"]
+        g = await c.fetchrow("SELECT * FROM rocket_games WHERE user_id=$1", uid)
+        # Время берём после получения блокировки, а не до очереди или с устройства игрока.
+        now_ms = await c.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision * 1000")
+        feed_game = None
+        if g:
+            g = dict(g)
+            elapsed = max(0, now_ms - g["start_ms"])
+            if g["status"] == "flying":
+                if elapsed >= rocket_deadline_ms(g["crash"]):
+                    g.update(status="crash", settled=max(100, g["crash"]))
+                elif op == "cashout" and body.get("round") == g["round_id"]:
+                    mult = max(100, min(g["crash"] - 1, int(100 * math.exp(ROCKET_RATE * elapsed))))
+                    payout = g["bet"] * mult // 100
+                    g.update(status="cashout", settled=mult, payout=payout)
+                    balance = await c.fetchval("UPDATE users SET balance=balance+$1 WHERE user_id=$2 RETURNING balance", payout, uid)
+                    feed_game = g
+                if g["status"] != "flying":
+                    await c.execute("UPDATE rocket_games SET status=$2, settled=$3, payout=$4 WHERE user_id=$1",
+                                    uid, g["status"], g["settled"], g["payout"])
+        if op == "start":
+            rid = body.get("round")
+            if not isinstance(rid, str) or not re.fullmatch(r"[a-f0-9]{32}", rid):
+                raise ApiError("bad_request")
+            if not g or (g["round_id"] != rid and g["status"] != "flying"):
+                bet = read_bet(body)
+                if balance < bet:
+                    # Не откатываем фиксацию краша предыдущего раунда из-за недостатка средств на следующий.
+                    return {"error": "funds", "balance": balance, "spent": spent}
+                crash = rocket_crash_point()
+                g = dict(round_id=rid, start_ms=now_ms, bet=bet, crash=crash, status="flying" if crash > 100 else "crash",
+                         settled=0 if crash > 100 else 100, payout=0)
+                row = await c.fetchrow("UPDATE users SET balance=balance-$1, spent=spent+$1 WHERE user_id=$2 RETURNING balance, spent", bet, uid)
+                balance, spent = row["balance"], row["spent"]
+                await c.execute("INSERT INTO rocket_games (user_id,round_id,start_ms,bet,crash,status,settled,payout) VALUES ($1,$2,$3,$4,$5,$6,$7,0) "
+                                "ON CONFLICT (user_id) DO UPDATE SET round_id=EXCLUDED.round_id, start_ms=EXCLUDED.start_ms, bet=EXCLUDED.bet, "
+                                "crash=EXCLUDED.crash, status=EXCLUDED.status, settled=EXCLUDED.settled, payout=0",
+                                uid, rid, now_ms, bet, crash, g["status"], g["settled"])
+        if not g:
+            data = None
+        else:
+            data = {"round": g["round_id"], "status": g["status"], "bet": g["bet"]}
+            if g["status"] == "flying":
+                data["elapsed"] = max(0, now_ms - g["start_ms"])
+            else:
+                data.update(mult=g["settled"] / 100, payout=g["payout"])
+    if feed_game:
+        feed_add(uid, body, "rocket", feed_game["bet"], feed_game["payout"])
+    return {"game": data, "balance": balance, "spent": spent}
+
+
+async def api_rocket_start(uid: int, body: dict):
+    data = await rocket_round(uid, body, "start")
+    if data.get("error"):
+        raise ApiError(data["error"])
+    return data
+
+
+async def api_rocket_state(uid: int, body: dict):
+    return await rocket_round(uid, body, "state")
+
+
+async def api_rocket_cashout(uid: int, body: dict):
+    return await rocket_round(uid, body, "cashout")
 
 
 def build_web_app() -> web.Application:
@@ -2823,7 +2900,8 @@ def build_web_app() -> web.Application:
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
-                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo),
+                     ("mines/cashout", api_mines_cashout), ("rocket/start", api_rocket_start),
+                     ("rocket/state", api_rocket_state), ("rocket/cashout", api_rocket_cashout), ("top", api_top), ("promo", api_promo),
                      ("transfer", api_transfer)):
         app.router.add_post(f"/api/{name}", api_route(fn))
     for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
@@ -2865,7 +2943,7 @@ async def main():
     await init_db()
     log.info("Бот запущен!")
     if not os.environ.get("ADMIN_KEY"):
-        log.info("ADMIN_KEY не задан, временный ключ: %s (задай ADMIN_KEY на Render)", ADMIN_KEY)
+        log.info("ADMIN_KEY не задан: задай постоянный ключ на Render для входа в админку из браузера")
     spawn(keepalive())
     spawn(setup_commands())
     try:
