@@ -9,9 +9,9 @@ import os
 import random
 import re
 import secrets
-import ssl
+import math
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qsl
@@ -39,7 +39,7 @@ log = logging.getLogger("bot")
 BOT_TOKEN = ""        # токен из @BotFather
 DB_URL = ""           # строка подключения из Supabase (URI)
 WEBAPP = ""           # адрес сервиса, например "https://crone.onrender.com"
-API_SERVER = "https://31.76.29.36:8081/bot"   # свой сервер Bot API (оставь "" для обычного Telegram)
+API_SERVER = ""   # свой сервер Bot API (оставь "" для обычного Telegram)
 
 
 def _clean(v: str) -> str:
@@ -48,7 +48,7 @@ def _clean(v: str) -> str:
 
 TOKEN = _clean(os.environ.get("TOKEN", "") or BOT_TOKEN)
 if not TOKEN:
-    raise RuntimeError("Не задан токен: задай переменную TOKEN на Render (или впиши в BOT_TOKEN)")
+    raise RuntimeError("Не задан TOKEN: укажи токен своего бота в переменных окружения")
 API_BASE = _clean(os.environ.get("API_BASE", "") or API_SERVER).rstrip("/")
 if API_BASE.endswith("/bot"):          # aiogram сам добавляет /bot<токен>, лишнее убираем
     API_BASE = API_BASE[:-4]
@@ -61,7 +61,7 @@ SCHEMA_FILE = BASE_DIR / "schema.sql"
 INITDATA_MAX_AGE = 24 * 3600
 SESSION_DAYS = 30
 
-ADMIN_USERNAME = "sardelka"
+ADMIN_USERNAME = _clean(os.environ.get("SUPPORT_USERNAME", "sardelka")).lstrip("@") or "sardelka"
 
 # Наш главный чат и канал: показываются в меню бота и мини-приложения. Бот работает во ВСЕХ чатах.
 # Поменять можно переменными CHAT_USERNAME / CHANNEL_USERNAME на Render.
@@ -73,21 +73,13 @@ CHANNEL_URL = f"https://t.me/{CHANNEL_USERNAME}"
 LOCK_CHAT = os.environ.get("LOCK_CHAT", "0") == "1"
 MAIN_CHAT_ID: Optional[int] = None        # ID чата, узнаётся при запуске по @username (или задай CHAT_ID вручную)
 allowed_chats: set = set()                # чат + канал
-# Админ-панель только у аккаунта с username @sardelka (по его НАСТОЯЩЕМУ Telegram-ID).
-# Username берётся из подписанных данных Telegram, подделать его нельзя.
-# У остальных игроков панели нет, и открыть её они не могут.
-ADMIN_USERNAMES = {ADMIN_USERNAME.lower()}
-# Вход в админку из браузера (без Telegram): ключ вводится один раз на странице /admin.
-# Задай свой ключ переменной ADMIN_KEY на Render. Если не задан, ключ выводится в логи при запуске.
-ADMIN_KEY = _clean(os.environ.get("ADMIN_KEY", "")) or hashlib.sha256(b"admin:" + TOKEN.encode()).hexdigest()[:20]
+# В браузере админ-панель работает только с явным секретом из окружения.
+ADMIN_KEY = _clean(os.environ.get("ADMIN_KEY", ""))
 
-# Жёсткая привязка «ID из мини-аппа -> настоящий ID». Переменная ID_ALIAS на Render: 5:26,7:31
+# Для старых кастомных установок: явное сопоставление проверенных ID, например 5:26.
 FIXED_ALIASES = {int(a): int(b) for a, b in
-                 re.findall(r"(-?\d+)\s*:\s*(-?\d+)", os.environ.get("ID_ALIAS", "5:26"))}
-
-# Одноразовая полная очистка при запуске. Метка хранится в БД: пока она не меняется — очистка повторно не запускается.
-# Хочешь снести всё ещё раз — поменяй строку и перезапусти.
-WIPE_TAG = "wipe-2026-12-06"
+                 re.findall(r"(\d+)\s*:\s*(\d+)", os.environ.get("ID_ALIAS", ""))
+                 if int(a) > 0 and int(b) > 0 and a != b}
 
 START_BALANCE = 1000
 MIN_BET = 10
@@ -135,7 +127,7 @@ def mark_online(uid: int):
 
 
 # Кто сейчас в какой игре: клиент присылает свой экран с пингом. Показываем только настоящие цифры.
-GAME_KEYS = ("mines", "fish", "wheel", "upgrader", "basket", "football", "dice")
+GAME_KEYS = ("mines", "fish", "wheel", "upgrader", "basket", "football", "rocket", "dice")
 game_seen: dict = {}      # uid -> (игра, время)
 
 
@@ -183,7 +175,9 @@ def parse_amount(text: Optional[str], minimum: int = 1) -> Optional[int]:
     t = (text or "").strip().replace(" ", "")
     if not (t.isascii() and t.isdigit()):
         return None
-    v = int(t)
+    if len(t.lstrip("0")) > len(str(MAX_AMOUNT)):
+        return None
+    v = int(t.lstrip("0") or "0")
     if v < minimum or v > MAX_AMOUNT:
         return None
     return v
@@ -196,8 +190,8 @@ def spawn(coro):
 
 
 # ======================= КЭШИ (скорость) =======================
-# Админ: только ID из ADMIN_IDS (по умолчанию 26 — настоящий ID владельца). По username админ не выдаётся.
-ADMIN_IDS = {26} | {int(x) for x in re.findall(r"\d+", os.environ.get("ADMIN_IDS", ""))}
+# Админ: только явно указанные ID. По имени права не выдаются.
+ADMIN_IDS = {int(x) for x in re.split(r"[,\s]+", os.environ.get("ADMIN_IDS", "")) if x.isascii() and x.isdigit() and int(x) > 0}
 admin_cache: set = set(ADMIN_IDS)   # владельцы (ADMIN_IDS) + выданные админы (таблица extra_admins)
 TRANSFER_FEE_PCT = max(0, min(50, int(os.environ.get("TRANSFER_FEE_PCT", "0") or 0)))   # комиссия за перевод, %
 TRANSFER_MIN_SPENT = max(0, int(os.environ.get("TRANSFER_MIN_SPENT", "0") or 0))        # сколько надо поставить, чтобы переводить
@@ -217,120 +211,46 @@ def is_owner(uid: int) -> bool:
     return uid in ADMIN_IDS
 
 
-async def claim_admin_by_username(uid: int, username: Optional[str]) -> bool:
-    """Админ определяется ТОЛЬКО по ID (ADMIN_IDS, по умолчанию 26). Username и прочее права не дают."""
-    return uid in ADMIN_IDS
+# ID гостей помечены G, чтобы не пересекаться с ID Telegram.
+GUEST_OFFSET = 1_000_000_000
+LEGACY_SHIFT = 2 * GUEST_OFFSET
 
 
-# Гости (аккаунты без Telegram) хранятся с отрицательным ID. Показываемый номер гостя НИКОГДА не совпадает
-# с ID Telegram-игроков (раньше гость №26 показывался как «26» — как у админа, и казалось, что в аккаунте чужой).
-GUEST_OFFSET = 1_000_000_000          # новые гости: -(1e9 + n), показ 1000000001, 1000000002...
-LEGACY_SHIFT = 2 * GUEST_OFFSET       # старые гости: -m, показ 2000000000 + m
-
-
-def display_id(uid: int) -> int:
-    uid = int(uid)
+def display_id(uid: int) -> int | str:
     if uid >= 0:
         return uid
-    if uid <= -GUEST_OFFSET:
-        return -uid
-    return LEGACY_SHIFT - uid
+    return f"G{-uid if uid <= -GUEST_OFFSET else LEGACY_SHIFT - uid}"
 
 
-def uid_from_display(n: int) -> list:
-    """Возможные внутренние ID для показанного номера (по порядку проверки)."""
-    if n >= LEGACY_SHIFT:
-        return [-(n - LEGACY_SHIFT)]
-    if n >= GUEST_OFFSET:
-        return [-n]
-    return [n]
-
-
-# ======================= ЕДИНЫЙ НАСТОЯЩИЙ ID (бот <-> мини-апп <-> сайт) =======================
-# Бот видит человека под одним ID (у тебя 26), а мини-апп может получать из Telegram другой (у тебя 5).
-# Чтобы везде был один настоящий ID, сервер помнит соответствие «ID из мини-аппа -> ID, который видит бот».
-# Оно запоминается само (регистрации нет: аккаунт = твой Telegram, ID один и тот же везде):
-#   1) личная кнопка меню / кнопки из чата с ботом открывают мини-апп с подписанной ссылкой,
-#      внутри которой ID, который видит бот;
-#   2) если ссылки нет, ищем в базе того, кто писал боту с таким же username (только если такой один);
-LINK_DAYS = 7
-LINK_KEY = hashlib.sha256(b"link:" + TOKEN.encode()).digest()
-alias_cache: dict = {}       # ID из мини-аппа -> настоящий ID
-alias_miss: dict = {}        # uid -> время последней неудачной попытки поиска
-bot_username: Optional[str] = None   # username бота (для ссылки «исправить ID»)
-bot_seen_ts: dict = {}       # uid -> (время, username) последней записи в bot_seen
-menu_set_ts: dict = {}       # uid -> когда последний раз ставили личную кнопку меню
-
-
-def make_link(uid: int) -> str:
-    exp = int(time.time()) + LINK_DAYS * 86400
-    msg = f"{uid}.{exp}"
-    return msg + "." + hmac.new(LINK_KEY, msg.encode(), hashlib.sha256).hexdigest()[:32]
-
-
-def verify_link(v: str) -> Optional[int]:
-    try:
-        uid_s, exp_s, sig = (v or "").split(".")
-        good = hmac.new(LINK_KEY, f"{uid_s}.{exp_s}".encode(), hashlib.sha256).hexdigest()[:32]
-        if hmac.compare_digest(sig, good) and int(exp_s) > time.time():
-            return int(uid_s)
-    except Exception:
-        pass
+def guest_uid(n: int) -> Optional[int]:
+    if LEGACY_SHIFT < n < LEGACY_SHIFT + GUEST_OFFSET:
+        return -(n - LEGACY_SHIFT)
+    if GUEST_OFFSET < n <= LEGACY_SHIFT:
+        return -n
     return None
 
 
-def make_pair(uid: int) -> str:
-    """Короткий подписанный код (10 минут): ID из мини-аппа. Бот по нему узнаёт настоящий ID человека."""
-    exp = int(time.time()) + 600
-    sig = hmac.new(LINK_KEY, f"pair:{uid}:{exp}".encode(), hashlib.sha256).hexdigest()[:24]
-    return f"{uid}_{exp}_{sig}"
-
-
-def verify_pair(code: str) -> Optional[int]:
-    try:
-        uid_s, exp_s, sig = (code or "").split("_")
-        good = hmac.new(LINK_KEY, f"pair:{uid_s}:{exp_s}".encode(), hashlib.sha256).hexdigest()[:24]
-        if hmac.compare_digest(sig, good) and int(exp_s) > time.time():
-            return int(uid_s)
-    except Exception:
-        pass
-    return None
+alias_cache: dict = {}
+bot_username: Optional[str] = None
+menu_set_ts: dict = {}
 
 
 def app_url(uid: int, path: str = "", game: str = "") -> str:
-    u = f"{WEBAPP_URL}{path}?v={make_link(uid)}"
-    return u + (f"&g={game}" if game else "")
+    return f"{WEBAPP_URL}{path}" + (f"?g={game}" if game else "")
 
 
 async def load_aliases():
     async with db_pool.acquire() as c:
-        # Чистка: к админским ID (26 и др.) не должно быть «приклеенных» чужих ID — кроме закреплённых в ID_ALIAS.
-        # Так всех, кого раньше по ошибке перекидывало на аккаунт 26, вернёт на их собственные ID.
-        bad = [a for a, r in [(r["alias_id"], r["user_id"]) for r in await c.fetch("SELECT alias_id, user_id FROM id_alias")]
-               if r in ADMIN_IDS and FIXED_ALIASES.get(a) != r]
-        if bad:
-            await c.execute("DELETE FROM id_alias WHERE alias_id = ANY($1::bigint[])", bad)
-            log.warning("Удалены ошибочные привязки к админским ID: %s", bad)
-        for r in await c.fetch("SELECT alias_id, user_id FROM id_alias"):
-            alias_cache[r["alias_id"]] = r["user_id"]
+        pairs = await c.fetch("SELECT alias_id, user_id FROM id_alias")
+    alias_cache.clear()
+    alias_cache.update((r["alias_id"], r["user_id"]) for r in pairs
+                       if r["alias_id"] > 0 and r["user_id"] > 0
+                       and not is_admin(r["user_id"]) and not is_admin(r["alias_id"]))
     alias_cache.update(FIXED_ALIASES)
 
 
-async def set_alias(alias: int, real: int):
-    if alias == real:
-        return
-    async with db_pool.acquire() as c:
-        await c.execute(
-            "INSERT INTO id_alias (alias_id, user_id) VALUES ($1,$2) "
-            "ON CONFLICT (alias_id) DO UPDATE SET user_id=EXCLUDED.user_id", alias, real)
-    alias_cache[alias] = real
-    status_cache.pop(alias, None)
-    status_cache.pop(real, None)
-    log.info("ID %s из мини-аппа -> настоящий ID %s", alias, real)
-
-
 async def set_personal_menu(uid: int):
-    """Личная кнопка меню с подписанной ссылкой: мини-апп сразу узнаёт настоящий ID."""
+    """Личная кнопка меню, открывающая мини-приложение."""
     if not WEBAPP_URL or uid <= 0:
         return
     now = time.time()
@@ -342,44 +262,9 @@ async def set_personal_menu(uid: int):
     try:
         await bot.set_chat_menu_button(
             chat_id=uid,
-            menu_button=MenuButtonWebApp(text="🎮 Играть", web_app=WebAppInfo(url=app_url(uid, "/"))))
+            menu_button=MenuButtonWebApp(text="🎮 Игровой зал", web_app=WebAppInfo(url=app_url(uid, "/"))))
     except Exception as e:
         log.warning("menu button %s: %s", uid, e)
-
-
-async def record_bot_seen(uid: int, username: Optional[str]):
-    """Запоминаем ID и username так, как их видит бот (из обычных сообщений)."""
-    now = time.time()
-    prev = bot_seen_ts.get(uid)
-    if prev and prev[1] == username and now - prev[0] < 3600:
-        return
-    bot_seen_ts[uid] = (now, username)
-    try:
-        async with db_pool.acquire() as c:
-            await c.execute(
-                "INSERT INTO bot_seen (user_id, username) VALUES ($1,$2) "
-                "ON CONFLICT (user_id) DO UPDATE SET username=EXCLUDED.username, seen_at=NOW()", uid, username)
-    except Exception:
-        log.exception("bot_seen")
-
-
-async def find_alias(uid: int, username: Optional[str]) -> Optional[int]:
-    if not username:
-        return None
-    now = time.time()
-    if now - alias_miss.get(uid, 0) < 120:
-        return None
-    async with db_pool.acquire() as c:
-        if await c.fetchval("SELECT 1 FROM bot_seen WHERE user_id=$1", uid):
-            alias_miss[uid] = now          # этот ID бот уже знает: он и есть настоящий
-            return None
-        rows = await c.fetch("SELECT user_id FROM bot_seen WHERE LOWER(username)=$1 LIMIT 2", username.lower())
-    if len(rows) == 1:
-        return rows[0]["user_id"]
-    if len(alias_miss) > 20000:
-        alias_miss.clear()
-    alias_miss[uid] = now
-    return None
 
 
 # ======================= БАЗА ДАННЫХ =======================
@@ -398,19 +283,15 @@ async def wipe_all():
             await c.execute("DELETE FROM id_alias")
             await c.execute("DELETE FROM bot_seen")
             await c.execute("DELETE FROM transfers")
-            await c.execute("DELETE FROM web_sessions")
-            await c.execute("DELETE FROM web_accounts")
             await c.execute("DELETE FROM users")
     known_uids.clear()
-    sess_cache.clear()
     alias_cache.clear()
     alias_cache.update(FIXED_ALIASES)       # закреплённые вручную (ID_ALIAS) остаются, остальное — с нуля
-    alias_miss.clear()
-    bot_seen_ts.clear()
     menu_set_ts.clear()
     status_cache.clear()
     online_seen.clear()
     game_seen.clear()
+    WIN_FEED.clear()
     _total[0] = 0.0
 
 
@@ -418,16 +299,11 @@ async def init_db():
     global db_pool
     if not DATABASE_URL:
         raise RuntimeError("Не задана переменная окружения DATABASE_URL")
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10, ssl=ctx,
+    db_pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=10,
                                         statement_cache_size=0, timeout=20, command_timeout=20,
                                         max_inactive_connection_lifetime=40)
-    async with db_pool.acquire() as c:
-        if SCHEMA_FILE.exists():
-            await c.execute(SCHEMA_FILE.read_text("utf-8"))
-        await c.execute("CREATE TABLE IF NOT EXISTS app_meta (k TEXT PRIMARY KEY, v TEXT)")
+    async with db_pool.acquire() as c, c.transaction():
+        await c.execute(SCHEMA_FILE.read_text("utf-8"))
         await c.execute("CREATE TABLE IF NOT EXISTS id_alias (alias_id BIGINT PRIMARY KEY, user_id BIGINT NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS acc_ip (user_id BIGINT PRIMARY KEY, ip_hash TEXT NOT NULL, "
                         "created_at TIMESTAMPTZ DEFAULT NOW())")
@@ -437,31 +313,28 @@ async def init_db():
                         "exp TIMESTAMPTZ NOT NULL)")
         await c.execute("CREATE TABLE IF NOT EXISTS dev_sessions (token_hash TEXT PRIMARY KEY, user_id BIGINT NOT NULL, "
                         "created_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("DROP TABLE IF EXISTS login_sessions")
-        await c.execute("DROP TABLE IF EXISTS logins")
-        await c.execute("DROP TABLE IF EXISTS guest_accounts")
-        await c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS ref_by BIGINT")
         await c.execute("CREATE TABLE IF NOT EXISTS admin_log (id BIGSERIAL PRIMARY KEY, ts TIMESTAMPTZ DEFAULT NOW(), "
                         "admin_id BIGINT, action TEXT, target BIGINT, detail TEXT)")
         await c.execute("CREATE TABLE IF NOT EXISTS bot_seen (user_id BIGINT PRIMARY KEY, username TEXT, "
                         "seen_at TIMESTAMPTZ DEFAULT NOW())")
-        await c.execute("DELETE FROM admins")          # старая таблица: больше не используется
         await c.execute("CREATE TABLE IF NOT EXISTS snake_games (user_id BIGINT PRIMARY KEY, bet BIGINT NOT NULL, "
                         "steps INT NOT NULL DEFAULT 0)")
         await c.execute("CREATE TABLE IF NOT EXISTS extra_admins (user_id BIGINT PRIMARY KEY, added_by BIGINT, "
                         "created_at TIMESTAMPTZ DEFAULT NOW())")
         await c.execute("CREATE TABLE IF NOT EXISTS transfers (id BIGSERIAL PRIMARY KEY, src BIGINT, dst BIGINT, "
                         "amount BIGINT, fee BIGINT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT NOW())")
-        for r in await c.fetch("SELECT user_id FROM extra_admins"):
-            admin_cache.add(int(r["user_id"]))
-        done = await c.fetchval("SELECT v FROM app_meta WHERE k='wipe'")
+        admin_cache.clear()
+        admin_cache.update(ADMIN_IDS)
+        admin_cache.update(int(r["user_id"]) for r in await c.fetch("SELECT user_id FROM extra_admins"))
     await load_aliases()
-    if done != WIPE_TAG:
-        log.warning("Выполняю полную очистку базы (%s)", WIPE_TAG)
-        await wipe_all()
-        async with db_pool.acquire() as c:
-            await c.execute("INSERT INTO app_meta (k, v) VALUES ('wipe', $1) "
-                            "ON CONFLICT (k) DO UPDATE SET v=EXCLUDED.v", WIPE_TAG)
+
+
+def utc_time(value):
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def ban_active(until):
+    return until is None or utc_time(until) > datetime.now(timezone.utc)
 
 
 async def touch_user(uid: int, username: Optional[str]):
@@ -485,9 +358,13 @@ async def user_status(uid: int, username: Optional[str]):
         if len(status_cache) > 20000:
             status_cache.clear()
         status_cache[uid] = (now, banned, until)
-    if banned and until and datetime.now() > until:
-        await set_ban_status(uid, False)
-        banned, until = False, None
+    if banned and not ban_active(until):
+        async with db_pool.acquire() as c:
+            await c.execute("UPDATE users SET is_banned=FALSE, ban_until=NULL "
+                            "WHERE user_id=$1 AND ban_until <= NOW()", uid)
+        status_cache.pop(uid, None)
+        row = await touch_user(uid, username)
+        banned, until = row["is_banned"], row["ban_until"]
     return banned, until
 
 
@@ -522,8 +399,8 @@ async def admin_adjust(uid: int, delta: int):
 async def set_ban_status(uid: int, status: bool, minutes: int = 0):
     async with db_pool.acquire() as c:
         if status:
-            until = datetime.now() + timedelta(minutes=minutes) if minutes > 0 else None
-            await c.execute("UPDATE users SET is_banned=TRUE, ban_until=$1 WHERE user_id=$2", until, uid)
+            await c.execute("UPDATE users SET is_banned=TRUE, ban_until=CASE WHEN $1::integer > 0 "
+                            "THEN NOW() + $1 * INTERVAL '1 minute' ELSE NULL END WHERE user_id=$2", minutes, uid)
         else:
             await c.execute("UPDATE users SET is_banned=FALSE, ban_until=NULL WHERE user_id=$1", uid)
     status_cache.pop(uid, None)
@@ -582,7 +459,9 @@ async def set_balance(uid: int, value: int):
 async def reset_user(uid: int):
     async with db_pool.acquire() as c:
         async with c.transaction():
+            await c.execute("SELECT 1 FROM users WHERE user_id=$1 FOR UPDATE", uid)
             await c.execute("DELETE FROM mines_games WHERE user_id=$1", uid)
+            await c.execute("DELETE FROM rocket_games WHERE user_id=$1", uid)
             return await c.fetchval(
                 "UPDATE users SET balance=$1, spent=0, streak=0, last_daily=NULL WHERE user_id=$2 RETURNING balance",
                 START_BALANCE, uid)
@@ -608,15 +487,15 @@ async def find_user_id(identifier: str) -> Optional[int]:
     if not ident:
         return None
     async with db_pool.acquire() as c:
-        if re.fullmatch(r"-?\d{1,18}", ident):
+        guest = re.fullmatch(r"[Gg]([0-9]{1,18})", ident)
+        if guest:
+            uid = guest_uid(int(guest[1]))
+            return await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", uid) if uid else None
+        if re.fullmatch(r"-?[0-9]{1,18}", ident):
             n = int(ident)
-            if n < 0:
-                return await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", n)
-            for cand in uid_from_display(n):        # ID Telegram и ID гостей не пересекаются
-                found = await c.fetchval("SELECT user_id FROM users WHERE user_id=$1", cand)
-                if found is not None:
-                    return found
-            return None
+            ids = [n] if n <= 0 or guest_uid(n) is None else [n, guest_uid(n)]
+            matches = await c.fetch("SELECT user_id FROM users WHERE user_id=ANY($1::bigint[])", ids)
+            return matches[0]["user_id"] if len(matches) == 1 else None
         return await c.fetchval("SELECT user_id FROM users WHERE LOWER(username)=$1", ident.lower())
 
 
@@ -639,9 +518,19 @@ ACC_PER_IP = int(os.environ.get("ACC_PER_IP", "5") or 0)
 known_uids: set = set()
 
 
+TRUST_PROXY = os.environ.get("TRUST_PROXY", "1" if os.environ.get("RENDER") == "true" else "0") == "1"
+
+
 def client_ip(request: web.Request) -> str:
-    return (request.headers.get("CF-Connecting-Ip", "") or request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-            or request.remote or "?")
+    if TRUST_PROXY:
+        forwarded = request.headers.get("X-Forwarded-For", "").rsplit(",", 1)[-1].strip()
+        if forwarded:
+            try:
+                from ipaddress import ip_address
+                return str(ip_address(forwarded))
+            except ValueError:
+                pass
+    return request.remote or "?"
 
 
 def ip_hash(ip: str) -> str:
@@ -651,9 +540,6 @@ def ip_hash(ip: str) -> str:
 # ---- Вход из браузера/клиента без Telegram WebApp ----
 # Ссылку выдаёт ТОЛЬКО бот (кнопка «Открыть в браузере»), а бот знает человека по Telegram. Ссылка одноразовая, живёт 10 минут.
 # Страница меняет её на сессию устройства (не больше 3 устройств на аккаунт). Придумать или угадать вход нельзя.
-sess_cache: dict = {}
-
-
 def _th(t: str) -> str:
     return hashlib.sha256(b"tok:" + TOKEN.encode() + t.encode()).hexdigest()
 
@@ -670,17 +556,10 @@ async def make_web_link(uid: int) -> str:
 async def session_user(tok: str) -> Optional[int]:
     if not tok or len(tok) > 100:
         return None
-    h = _th(tok)
-    u = sess_cache.get(h)
-    if u is not None:
-        return u
     async with db_pool.acquire() as c:
-        u = await c.fetchval("SELECT user_id FROM dev_sessions WHERE token_hash=$1 AND created_at > NOW() - INTERVAL '30 days'", h)
-    if u is not None:
-        if len(sess_cache) > 20000:
-            sess_cache.clear()
-        sess_cache[h] = u
-    return u
+        return await c.fetchval(
+            "SELECT user_id FROM dev_sessions WHERE token_hash=$1 "
+            "AND created_at > NOW() - $2::integer * INTERVAL '1 day'", _th(tok), SESSION_DAYS)
 
 
 async def api_new_device(request: web.Request):
@@ -698,8 +577,11 @@ async def api_new_device(request: web.Request):
                     if n >= ACC_PER_IP:
                         log.warning("Лимит новых аккаунтов (устройство): ip_hash=%s", iph[:8])
                         return web.json_response({"error": "limit"}, status=403)
-                uid = -GUEST_OFFSET - int(await c.fetchval("SELECT nextval('guest_seq')"))
-                await c.execute("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0)", uid, START_BALANCE)
+                while True:
+                    uid = -GUEST_OFFSET - int(await c.fetchval("SELECT nextval('guest_seq')"))
+                    if await c.fetchval("INSERT INTO users (user_id, username, balance, spent) VALUES ($1,NULL,$2,0) "
+                                        "ON CONFLICT DO NOTHING RETURNING user_id", uid, START_BALANCE):
+                        break
                 await c.execute("INSERT INTO acc_ip (user_id, ip_hash) VALUES ($1,$2)", uid, iph)
                 tok = secrets.token_urlsafe(32)
                 await c.execute("INSERT INTO dev_sessions (token_hash, user_id) VALUES ($1,$2)", _th(tok), uid)
@@ -722,11 +604,11 @@ async def api_claim(request: web.Request):
                 uid = await c.fetchval("DELETE FROM web_links WHERE token_hash=$1 AND exp > NOW() RETURNING user_id", _th(t))
                 if uid is None:
                     return web.json_response({"error": "link"}, status=400)
+                await c.execute("SELECT 1 FROM users WHERE user_id=$1 FOR UPDATE", uid)
                 tok = secrets.token_urlsafe(32)
                 await c.execute("INSERT INTO dev_sessions (token_hash, user_id) VALUES ($1,$2)", _th(tok), uid)
                 await c.execute("DELETE FROM dev_sessions WHERE user_id=$1 AND token_hash NOT IN "
-                                "(SELECT token_hash FROM dev_sessions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 3)", uid)
-        sess_cache.clear()
+                                "(SELECT token_hash FROM dev_sessions WHERE user_id=$1 ORDER BY created_at DESC, token_hash LIMIT 3)", uid)
     except Exception:
         log.exception("claim")
         return web.json_response({"error": "server"}, status=500)
@@ -795,7 +677,7 @@ def daily_view(info) -> dict:
     if ago is None:
         left, streak = 0, 0
     else:
-        left = max(0, int(DAILY_COOLDOWN - ago))
+        left = max(0, math.ceil(DAILY_COOLDOWN - ago))
         streak = info["streak"] if ago < DAILY_RESET else 0
     return {"left": left, "streak": streak, "reward": daily_reward(streak + 1)}
 
@@ -811,7 +693,7 @@ async def claim_daily(uid: int):
                 return "none", 0, 0, 0
             ago = r["ago"]
             if ago is not None and ago < DAILY_COOLDOWN:
-                return "wait", int(DAILY_COOLDOWN - ago), 0, 0
+                return "wait", math.ceil(DAILY_COOLDOWN - ago), 0, 0
             streak = (r["streak"] + 1) if (ago is not None and ago < DAILY_RESET) else 1
             reward = daily_reward(streak)
             bal = await c.fetchval(
@@ -863,6 +745,7 @@ async def start_mines(uid: int, diff: int, bet: int):
 async def mines_open(uid: int, idx: int):
     async with db_pool.acquire() as c:
         async with c.transaction():
+            await c.execute("SELECT 1 FROM users WHERE user_id=$1 FOR UPDATE", uid)
             g = await c.fetchrow(
                 "SELECT bet, diff, mines, opened FROM mines_games WHERE user_id=$1 FOR UPDATE", uid)
             if not g:
@@ -888,6 +771,7 @@ async def mines_open(uid: int, idx: int):
 async def mines_cashout(uid: int):
     async with db_pool.acquire() as c:
         async with c.transaction():
+            await c.execute("SELECT 1 FROM users WHERE user_id=$1 FOR UPDATE", uid)
             g = await c.fetchrow(
                 "SELECT bet, diff, mines, opened FROM mines_games WHERE user_id=$1 FOR UPDATE", uid)
             if not g:
@@ -1010,7 +894,7 @@ def group_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text="📢 Канал", url=CHANNEL_URL)
     rows = [3, 3, 3, 2, 2]
     if bot_username:
-        b.button(text="🚀 Мини-приложение (в личке бота)", url=f"https://t.me/{bot_username}?start=app")
+        b.button(text="🎮 Игровой зал в личке", url=f"https://t.me/{bot_username}?start=app")
         rows.append(1)
     b.adjust(*rows)
     return b.as_markup()
@@ -1020,20 +904,18 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     rows = []
     if WEBAPP_URL:
-        # в ссылке подписан настоящий ID (тот, что видит бот): так мини-апп узнаёт тебя под правильным ID
-        b.button(text="🚀 Открыть мини-апп", web_app=WebAppInfo(url=app_url(uid, "/")))
-        b.button(text="🌐 Открыть в браузере", callback_data="m:web")
-        rows += [1, 1]
-        if is_admin(uid):
-            b.button(text="💀 Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
-            rows.append(1)
-    b.button(text="🎮 Игры в чате: ⚽ 🏀 🎲 🎯 🎳 🎰", callback_data="m:games")
-    rows.append(1)
+        # Приложение получает личность игрока из подписанных данных Telegram.
+        b.button(text="🎮 Открыть игровой зал", web_app=WebAppInfo(url=app_url(uid, "/")))
+        rows.append(1)
+    b.button(text="🎲 Игры в чате", callback_data="m:games")
+    if WEBAPP_URL:
+        b.button(text="🌐 В браузере", callback_data="m:web")
+    rows.append(2 if WEBAPP_URL else 1)
     b.button(text="🎁 Бонус", callback_data="m:daily")
-    b.button(text="🏆 Топ", callback_data="m:top")
+    b.button(text="🏆 Рейтинг", callback_data="m:top")
     b.button(text="👤 Профиль", callback_data="m:profile")
     rows.append(3)
-    b.button(text="🤝 Пригласить друга · +500 крон", callback_data="m:ref")
+    b.button(text="🤝 Пригласить друга", callback_data="m:ref")
     rows.append(1)
     b.button(text="💬 Чат", url=CHAT_URL)
     b.button(text="📢 Канал", url=CHANNEL_URL)
@@ -1041,6 +923,9 @@ def main_menu_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text="📖 Команды", callback_data="m:help")
     b.button(text="🆘 Поддержка", url=f"https://t.me/{ADMIN_USERNAME}")
     rows.append(2)
+    if WEBAPP_URL and is_admin(uid):
+        b.button(text="⚙️ Админ-панель", web_app=WebAppInfo(url=app_url(uid, "/admin")))
+        rows.append(1)
     b.adjust(*rows)
     return b.as_markup()
 
@@ -1110,9 +995,7 @@ async def access_middleware(handler, event, data):
     if user.id in (1087968824, 136817688):     # «анонимный админ» группы и канал: у них общий ID на всех, аккаунт не создаём
         return
     mark_online(user.id)
-    spawn(record_bot_seen(user.id, user.username))
     spawn(set_personal_menu(user.id))
-    await claim_admin_by_username(user.id, user.username)
     if is_admin(user.id):
         spawn(set_admin_commands(user.id))
     banned, until = await user_status(user.id, user.username)
@@ -1122,7 +1005,7 @@ async def access_middleware(handler, event, data):
         else:
             text = "🚫 <b>Доступ в CRON ограничен</b>\n"
             if until:
-                mins = int((until - datetime.now()).total_seconds() // 60) + 1
+                mins = int((utc_time(until) - datetime.now(timezone.utc)).total_seconds() // 60) + 1
                 text += f"Осталось: <b>{mins} мин.</b>\n"
             text += f"Для разбана напиши: @{ADMIN_USERNAME}"
             await event.answer(text)
@@ -1133,11 +1016,6 @@ async def access_middleware(handler, event, data):
 _props = DefaultBotProperties(parse_mode=ParseMode.HTML)
 if API_BASE:
     _sess = AiohttpSession(api=TelegramAPIServer.from_base(API_BASE))
-    if API_BASE.startswith("https://"):
-        try:
-            _sess._connector_init["ssl"] = False   # у сервера по IP обычно самоподписанный сертификат
-        except Exception:
-            pass
     bot = Bot(token=TOKEN, session=_sess, default=_props)
 else:
     bot = Bot(token=TOKEN, default=_props)
@@ -1148,10 +1026,10 @@ router = Router()
 
 
 async def menu_text(uid: int) -> str:
-    return (f"🔮 <b>Главное меню</b>\n\n"
-            f"🪙 Баланс: <b>{kr(await get_balance(uid))}</b>\n"
-            f"🟢 Онлайн: <b>{online_count()}</b>\n\n"
-            f"Все игры — в мини-приложении 👇")
+    return (f"🎮 <b>CRON · Главное меню</b>\n\n"
+            f"Баланс: <b>{kr(await get_balance(uid))}</b>\n"
+            f"Онлайн: <b>{online_count()}</b>\n\n"
+            f"Выбери раздел ниже.")
 
 
 def bar(v: int, n: int = 7) -> str:
@@ -1165,34 +1043,25 @@ async def home_text(uid: int, name: str, created: bool = False, group: bool = Fa
     left = daily_view(info)["left"] if info else 0
     bonus = "готов ✅" if left == 0 else f"через {fmt_left(left)}"
     total = await get_total_users_count()
-    head = "✅ <b>Аккаунт создан!</b>\n\n" if created else ""
-    return (f"{head}👋 Привет, <b>{esc(name)}</b>!\n"
-            f"🆔 Твой ID: <code>{display_id(uid)}</code>\n"
-            "━━━━━━━━━━━━━━━\n"
-            f"⚡ <b>CRON</b> · игровой клуб\n\n"
-            f"🪙 Баланс   <b>{kr(bal)}</b>\n"
-            f"🎁 Бонус    <b>{bonus}</b>\n"
-            f"🟢 Онлайн   <b>{online_count()}</b>   👥 Игроков <b>{fmt(total)}</b>\n"
-            "━━━━━━━━━━━━━━━\n"
-            + ("Играй прямо в чате: <code>/foot 100</code>, <code>/basket 100</code>, <code>/dice 100</code> 👇" if group
-               else "Выбирай, во что сыграем 👇"))
+    head = "✅ Аккаунт создан.\n" if created else ""
+    hint = ("Выбери игру ниже или введи команду, например <code>/dice 100</code>." if group
+            else "Открой игровой зал или выбери раздел ниже.")
+    return (f"🎮 <b>CRON · Игровой клуб</b>\n\n"
+            f"{head}Привет, <b>{esc(name)}</b>! · ID <code>{display_id(uid)}</code>\n\n"
+            f"🪙 Баланс: <b>{kr(bal)}</b>\n"
+            f"🎁 Ежедневный бонус: <b>{bonus}</b>\n"
+            f"🟢 Онлайн: <b>{online_count()}</b> · всего игроков: <b>{fmt(total)}</b>\n\n"
+            f"{hint}")
 
 
 @router.message(Command("start", "menu"))
 async def cmd_start(message: types.Message):
     uid = message.from_user.id
     parts = (message.text or "").split(maxsplit=1)
-    if len(parts) == 2 and parts[1].startswith("p"):          # /start p<код> из кнопки «ID не тот?»
-        raw = verify_pair(parts[1][1:])
-        if raw:
-            if raw != uid and alias_cache.get(raw) in (None, uid) and uid not in alias_cache.values() and uid not in alias_cache and uid not in ADMIN_IDS:
-                await set_alias(raw, uid)
-            await message.answer(f"✅ Готово! В мини-приложении теперь показывается твой настоящий ID: "
-                                 f"<code>{uid}</code>.\nЗакрой игру и открой снова.")
-            return
     ref_note = ""
     if len(parts) == 2 and parts[1].startswith("r") and parts[1][1:].isdigit():          # /start r<ID>: приглашение
-        ref = int(parts[1][1:])
+        ref_text = parts[1][1:]
+        ref = int(ref_text) if re.fullmatch(r"[0-9]{1,18}", ref_text) else 0
         if await apply_referral(uid, ref):
             ref_note = f"🎉 Ты пришёл по приглашению! Бонус: <b>+{kr(REF_BONUS)}</b>\n\n"
             spawn(send_safe(ref, f"🤝 По твоей ссылке зашёл новый игрок! Бонус: <b>+{kr(REF_BONUS)}</b>"))
@@ -1354,7 +1223,7 @@ async def parse_money(uid: int, text: str, minv: int) -> Optional[int]:
     if a in ("все", "всё", "all", "max", "allin", "вабанк", "ва-банк"):
         bal = await get_balance(uid)
         return min(bal, MAX_AMOUNT) if bal >= minv else None
-    m = re.fullmatch(r"(\d{1,12})([кk]{1,3})?", a)
+    m = re.fullmatch(r"([0-9]{1,13})([кk]{1,3})?", a)
     if not m:
         return None
     v = int(m.group(1)) * 1000 ** len(m.group(2) or "")
@@ -1388,7 +1257,7 @@ async def do_transfer(src: int, dst: int, amount: int) -> dict:
                 if dst not in rows:
                     raise ApiError("not_found")
                 r_dst = rows[dst]
-                if r_dst["is_banned"] and (not r_dst["ban_until"] or r_dst["ban_until"] > datetime.now()):
+                if r_dst["is_banned"] and (ban_active(r_dst["ban_until"])):
                     raise ApiError("banned_target")
                 if rows[src]["spent"] < TRANSFER_MIN_SPENT and not is_admin(src):
                     raise ApiError("tx_locked")
@@ -1600,7 +1469,7 @@ USER_COMMANDS = [
     BotCommand(command="start", description="🏠 Главное меню"),
     BotCommand(command="balance", description="🪙 Мой баланс"),
     BotCommand(command="daily", description="🎁 Ежедневный бонус"),
-    BotCommand(command="top", description="🏆 Таблица лидеров"),
+    BotCommand(command="top", description="🏆 Рейтинг игроков"),
     BotCommand(command="games", description="🎮 Игры в чате"),
     BotCommand(command="foot", description="⚽ Футбол: /foot 100"),
     BotCommand(command="basket", description="🏀 Баскетбол: /basket 100"),
@@ -2136,11 +2005,14 @@ def validate_init_data(init_data: str) -> Optional[dict]:
     if not init_data:
         return None
     try:
-        pairs = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+        items = parse_qsl(init_data, keep_blank_values=True, strict_parsing=True, max_num_fields=40)
+        pairs = dict(items)
+        if len(pairs) != len(items):
+            return None
     except ValueError:
         return None
     received = pairs.pop("hash", None)
-    if not received:
+    if not received or not re.fullmatch(r"[a-f0-9]{64}", received):
         return None
     check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
     secret = hmac.new(b"WebAppData", TOKEN.encode(), hashlib.sha256).digest()
@@ -2148,17 +2020,21 @@ def validate_init_data(init_data: str) -> Optional[dict]:
     if not hmac.compare_digest(calc, received):
         return None
     try:
-        if time.time() - int(pairs.get("auth_date", "0")) > INITDATA_MAX_AGE:
+        age = time.time() - int(pairs.get("auth_date", "0"))
+        if not -60 <= age <= INITDATA_MAX_AGE:
             return None
         user = json.loads(pairs.get("user", ""))
-        int(user["id"])
+        if type(user["id"]) is not int or not 0 < user["id"] < 2**63:
+            return None
+        if user.get("username") is not None and not isinstance(user["username"], str):
+            return None
     except (ValueError, KeyError, TypeError):
         return None
     return user
 
 
 async def authenticate(request: web.Request):
-    """(id, username). Личность = ТОЛЬКО подписанные данные Telegram. Никаких токенов, паролей и сессий."""
+    """Подписанные данные Telegram или действующий токен браузерной сессии."""
     u = validate_init_data(request.headers.get("X-Init-Data", ""))
     if not u:
         uid = await session_user(request.headers.get("X-Session", ""))
@@ -2166,27 +2042,13 @@ async def authenticate(request: web.Request):
             return None
         request["sess"] = True
         return uid, None
-    raw, name = int(u["id"]), u.get("username")
-    if raw <= 0:
-        return None
-    real = verify_link(request.headers.get("X-Link", ""))
-    # Привязка ID мини-аппа к ID, который видит бот. Только если Telegram-username из подписанных данных
-    # совпадает с username, под которым этого человека знает бот (ссылку нельзя «одолжить» другому человеку).
-    if (real and real > 0 and real != raw and raw not in alias_cache
-            and request.headers.get("X-Link-Tg", "") == str(raw)
-            and real not in alias_cache.values() and real not in ADMIN_IDS
-            and await username_matches(real, name)):
-        await set_alias(raw, real)
+    raw, name = u["id"], u.get("username")
+    uid = alias_cache.get(raw, raw)
+    # При выдаче прав старый автоматический псевдоним не становится входом в админку.
+    if (is_admin(raw) or is_admin(uid)) and FIXED_ALIASES.get(raw) != uid:
+        uid = raw
     request["raw_id"] = raw
-    return alias_cache.get(raw, raw), name
-
-
-async def username_matches(real: int, name: Optional[str]) -> bool:
-    if not name:
-        return False
-    async with db_pool.acquire() as c:
-        u = await c.fetchval("SELECT username FROM bot_seen WHERE user_id=$1", real)
-    return bool(u) and u.lower() == name.lower()
+    return uid, name
 
 
 async def read_json(request: web.Request) -> dict:
@@ -2202,11 +2064,11 @@ def api_route(fn, admin: bool = False):
         try:
             if admin:
                 akey = request.headers.get("X-Admin-Key", "")
-                if akey:
-                    if hmac.compare_digest(akey.encode(), ADMIN_KEY.encode()):
-                        return web.json_response(await fn(0, await read_json(request)))
-                    if not rate_ok(request, 10, 300):
+                if akey and ADMIN_KEY:
+                    if not rate_ok(request, 60, 300, bucket="admin-key"):
                         return web.json_response({"error": "rate"}, status=429)
+                    if hmac.compare_digest(akey.encode(), ADMIN_KEY.encode()):
+                        return web.json_response(await asyncio.wait_for(fn(0, await read_json(request)), 25))
                     return web.json_response({"error": "forbidden"}, status=403)
             t_start = time.time()
             auth = await authenticate(request)
@@ -2246,9 +2108,15 @@ def api_route(fn, admin: bool = False):
 auth_hits: dict = {}
 
 
-def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
-    ip = (request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or request.remote or "?")
+def rate_ok(request: web.Request, limit: int = 10, window: int = 300, bucket: str = "session") -> bool:
+    ip = (bucket, request.path if bucket == "session" else "", client_ip(request))
     now = time.time()
+    if len(auth_hits) > 10000:
+        for k, v in list(auth_hits.items()):
+            if not v or now - v[-1] > 3600:
+                auth_hits.pop(k, None)
+        if len(auth_hits) > 10000 and ip not in auth_hits:
+            return False
     hits = [t for t in auth_hits.get(ip, []) if now - t < window]
     if len(hits) >= limit:
         auth_hits[ip] = hits
@@ -2264,6 +2132,10 @@ def rate_ok(request: web.Request, limit: int = 10, window: int = 300) -> bool:
 def public_config() -> dict:
     return {
         "min_bet": MIN_BET,
+        "rocket": {"rate": ROCKET_RATE, "max": ROCKET_MAX / 100},
+        "max_amount": MAX_AMOUNT,
+        "links": {"chat": CHAT_URL, "channel": CHANNEL_URL, "support": f"https://t.me/{ADMIN_USERNAME}"},
+        "transfer": {"fee": TRANSFER_FEE_PCT, "min_spent": TRANSFER_MIN_SPENT},
         "presets": list(BET_PRESETS),
         "mines_levels": list(MINES_LEVELS),
         "mines_buff": MINES_BUFF,
@@ -2294,11 +2166,7 @@ async def api_me(uid: int, body: dict):
     info, g, total, refs = await asyncio.gather(get_user_info(uid), fetch_mines(uid), get_total_users_count(),
                                                 ref_count(uid))
     raw = body.get("_raw")
-    pair = None
-    if raw and bot_username and raw not in alias_cache:
-        pair = f"https://t.me/{bot_username}?start=p{make_pair(raw)}"
     return {
-        "pair": pair,
         "raw_id": raw,
         "ref": {"link": ref_link(uid), "count": refs, "bonus": REF_BONUS} if ref_link(uid) else None,
         "user": {"id": uid, "display_id": display_id(uid),                  "username": info["username"],
@@ -2453,6 +2321,91 @@ async def api_mines_cashout(uid: int, body: dict):
             "mines": g["mines"], "opened": g["opened"]}
 
 
+# ======================= РАКЕТА =======================
+# Банк игры — только виртуальные кроны. Случайная точка краша не уходит на клиент до конца раунда.
+ROCKET_RATE = .00023  # экспоненциальный рост за миллисекунду
+ROCKET_MAX = 2000    # x20.00
+
+
+def rocket_crash_point():
+    return min(ROCKET_MAX, int(97 / max(rng.random(), 1e-12)))
+
+
+def rocket_deadline_ms(crash: int) -> float:
+    return math.log(max(100, crash) / 100) / ROCKET_RATE
+
+
+async def rocket_round(uid: int, body: dict, op: str) -> dict:
+    async with db_pool.acquire() as c, c.transaction():
+        user = await c.fetchrow("SELECT balance, spent FROM users WHERE user_id=$1 FOR UPDATE", uid)
+        if not user:
+            raise ApiError("not_found")
+        balance, spent = user["balance"], user["spent"]
+        g = await c.fetchrow("SELECT * FROM rocket_games WHERE user_id=$1", uid)
+        # Время берём после получения блокировки, а не до очереди или с устройства игрока.
+        now_ms = await c.fetchval("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision * 1000")
+        feed_game = None
+        if g:
+            g = dict(g)
+            elapsed = max(0, now_ms - g["start_ms"])
+            if g["status"] == "flying":
+                if elapsed >= rocket_deadline_ms(g["crash"]):
+                    g.update(status="crash", settled=max(100, g["crash"]))
+                elif op == "cashout" and body.get("round") == g["round_id"]:
+                    mult = max(100, min(g["crash"] - 1, int(100 * math.exp(ROCKET_RATE * elapsed))))
+                    payout = g["bet"] * mult // 100
+                    g.update(status="cashout", settled=mult, payout=payout)
+                    balance = await c.fetchval("UPDATE users SET balance=balance+$1 WHERE user_id=$2 RETURNING balance", payout, uid)
+                    feed_game = g
+                if g["status"] != "flying":
+                    await c.execute("UPDATE rocket_games SET status=$2, settled=$3, payout=$4 WHERE user_id=$1",
+                                    uid, g["status"], g["settled"], g["payout"])
+        if op == "start":
+            rid = body.get("round")
+            if not isinstance(rid, str) or not re.fullmatch(r"[a-f0-9]{32}", rid):
+                raise ApiError("bad_request")
+            if not g or (g["round_id"] != rid and g["status"] != "flying"):
+                bet = read_bet(body)
+                if balance < bet:
+                    # Не откатываем фиксацию краша предыдущего раунда из-за недостатка средств на следующий.
+                    return {"error": "funds", "balance": balance, "spent": spent}
+                crash = rocket_crash_point()
+                g = dict(round_id=rid, start_ms=now_ms, bet=bet, crash=crash, status="flying" if crash > 100 else "crash",
+                         settled=0 if crash > 100 else 100, payout=0)
+                row = await c.fetchrow("UPDATE users SET balance=balance-$1, spent=spent+$1 WHERE user_id=$2 RETURNING balance, spent", bet, uid)
+                balance, spent = row["balance"], row["spent"]
+                await c.execute("INSERT INTO rocket_games (user_id,round_id,start_ms,bet,crash,status,settled,payout) VALUES ($1,$2,$3,$4,$5,$6,$7,0) "
+                                "ON CONFLICT (user_id) DO UPDATE SET round_id=EXCLUDED.round_id, start_ms=EXCLUDED.start_ms, bet=EXCLUDED.bet, "
+                                "crash=EXCLUDED.crash, status=EXCLUDED.status, settled=EXCLUDED.settled, payout=0",
+                                uid, rid, now_ms, bet, crash, g["status"], g["settled"])
+        if not g:
+            data = None
+        else:
+            data = {"round": g["round_id"], "status": g["status"], "bet": g["bet"]}
+            if g["status"] == "flying":
+                data["elapsed"] = max(0, now_ms - g["start_ms"])
+            else:
+                data.update(mult=g["settled"] / 100, payout=g["payout"])
+    if feed_game:
+        feed_add(uid, body, "rocket", feed_game["bet"], feed_game["payout"])
+    return {"game": data, "balance": balance, "spent": spent}
+
+
+async def api_rocket_start(uid: int, body: dict):
+    data = await rocket_round(uid, body, "start")
+    if data.get("error"):
+        raise ApiError(data["error"])
+    return data
+
+
+async def api_rocket_state(uid: int, body: dict):
+    return await rocket_round(uid, body, "state")
+
+
+async def api_rocket_cashout(uid: int, body: dict):
+    return await rocket_round(uid, body, "cashout")
+
+
 async def api_top(uid: int, body: dict):
     rows = await get_top(20)
     top = [{"rank": i + 1,
@@ -2527,7 +2480,7 @@ async def adm_stats(uid: int, body: dict):
             "SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE user_id>0) AS tg, "
             "COUNT(*) FILTER (WHERE user_id<0) AS web, COUNT(*) FILTER (WHERE is_banned) AS banned, "
             "COALESCE(SUM(balance),0)::bigint AS money FROM users")
-    return {**dict(r), "online": online_count(), "me": display_id(uid) if uid else None}
+    return {**dict(r), "online": online_count(), "me": display_id(uid) if uid else None, "owner": uid == 0 or is_owner(uid)}
 
 
 async def adm_find(uid: int, body: dict):
@@ -2582,7 +2535,7 @@ async def adm_ban(uid: int, body: dict):
     if is_admin(t):
         raise ApiError("is_admin")
     raw = str(body.get("minutes", "0")).strip() or "0"
-    if not (raw.isascii() and raw.isdigit()) or int(raw) > 10 ** 7:
+    if not re.fullmatch(r"[0-9]{1,8}", raw) or int(raw) > 10 ** 7:
         raise ApiError("bad_request")
     mins = int(raw)
     await set_ban_status(t, True, mins)
@@ -2646,6 +2599,7 @@ async def adm_promo_delete(uid: int, body: dict):
 
 
 async def adm_wipe(uid: int, body: dict):
+    need_owner(uid)
     if body.get("confirm") != "WIPE":
         raise ApiError("bad_request")
     await wipe_all()
@@ -2756,21 +2710,6 @@ async def healthcheck(request):
     return web.Response(text="OK")
 
 
-# Скрипт, который страница получает от сервера: запоминает подписанную ссылку из чата с ботом
-# и добавляет её ко всем запросам. Благодаря этому правки в index.html и admin.html для ссылки не нужны.
-LINK_JS = r"""<script>(function(){
-var L=null,T='',cur='';
-function tgid(){try{var w=window.Telegram&&Telegram.WebApp;if(w&&w.initDataUnsafe&&w.initDataUnsafe.user)return String(w.initDataUnsafe.user.id);}catch(e){}
-try{var d=new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');if(d){var u=new URLSearchParams(d).get('user');if(u)return String(JSON.parse(u).id);}}catch(e){}
-try{var s=sessionStorage.getItem('tginit');if(s){var u2=new URLSearchParams(s).get('user');if(u2)return String(JSON.parse(u2).id);}}catch(e){}
-return '';}
-try{cur=tgid();var q=new URLSearchParams(location.search).get('v');
-if(q){L=q;T=cur;localStorage.setItem('link',q);localStorage.setItem('link_tg',cur);}
-else{L=localStorage.getItem('link');T=localStorage.getItem('link_tg')||'';
-if(L&&cur&&T!==cur){L=null;localStorage.removeItem('link');localStorage.removeItem('link_tg');}}}catch(e){}
-if(!L)return;var f=window.fetch;window.fetch=function(u,o){o=o||{};var h=Object.assign({},o.headers||{});h['X-Link']=L;h['X-Link-Tg']=T;o.headers=h;return f.call(this,u,o)}})();</script>"""
-
-
 INCLUDE_RE = re.compile(r"<!--#include ([\w.-]+)-->")
 PART_END_RE = re.compile(r"\n?[^\n]*КОНЕЦ ЧАСТИ (\d+) из (\d+)[^\n]*\n?\s*$")
 
@@ -2800,14 +2739,14 @@ def assemble_page(path: Path) -> str:
 def _page(path: Path):
     async def handler(request: web.Request):
         if not path.exists():
-            return web.Response(text="OK")
+            return web.Response(text="Страница не найдена", status=404)
         try:
-            text = assemble_page(path).replace("</head>", LINK_JS + "</head>", 1)
+            text = assemble_page(path)
         except Exception as e:
             log.error("страница %s: %s", path.name, e)
             return web.Response(text=f"Ошибка сборки страницы: {e}", status=500)
         resp = web.Response(text=text, content_type="text/html", charset="utf-8",
-                            headers={"Cache-Control": "no-cache"})
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
         resp.enable_compression()          # страница в 3-4 раза меньше: быстрее открывается на мобильном
         return resp
     return handler
@@ -2823,7 +2762,8 @@ def build_web_app() -> web.Application:
     for name, fn in (("me", api_me), ("ping", api_ping), ("daily", api_daily), ("instant", api_instant),
                      ("upgrade", api_upgrade), ("wheel", api_wheel), ("fish", api_fish), ("mines/state", api_mines_state),
                      ("mines/start", api_mines_start), ("mines/open", api_mines_open),
-                     ("mines/cashout", api_mines_cashout), ("top", api_top), ("promo", api_promo),
+                     ("mines/cashout", api_mines_cashout), ("rocket/start", api_rocket_start),
+                     ("rocket/state", api_rocket_state), ("rocket/cashout", api_rocket_cashout), ("top", api_top), ("promo", api_promo),
                      ("transfer", api_transfer)):
         app.router.add_post(f"/api/{name}", api_route(fn))
     for name, fn in (("stats", adm_stats), ("find", adm_find), ("adjust", adm_adjust),
@@ -2842,7 +2782,8 @@ async def start_web_server():
     await runner.setup()
     port = int(os.environ.get("PORT", 8080))
     await web.TCPSite(runner, "0.0.0.0", port).start()
-    log.info(f"Web server started on port {port}")
+    log.info("HTTP-сервер запущен на порту %s", port)
+    return runner
 
 
 async def keepalive():
@@ -2860,12 +2801,10 @@ async def keepalive():
 
 async def main():
     global bot_username
-    await start_web_server()
     log.info("Подключение к БД...")
     await init_db()
-    log.info("Бот запущен!")
-    if not os.environ.get("ADMIN_KEY"):
-        log.info("ADMIN_KEY не задан, временный ключ: %s (задай ADMIN_KEY на Render)", ADMIN_KEY)
+    runner = await start_web_server()
+    log.info("Сервис запущен")
     spawn(keepalive())
     spawn(setup_commands())
     try:
@@ -2876,7 +2815,7 @@ async def main():
     if WEBAPP_URL:
         try:
             await bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="🎮 Играть", web_app=WebAppInfo(url=WEBAPP_URL)))
+                menu_button=MenuButtonWebApp(text="🎮 Игровой зал", web_app=WebAppInfo(url=WEBAPP_URL)))
         except Exception as e:
             log.warning(f"Не удалось поставить кнопку меню: {e}")
     else:
@@ -2884,6 +2823,10 @@ async def main():
     try:
         await dp.start_polling(bot)
     finally:
+        for task in tuple(bg_tasks):
+            task.cancel()
+        await asyncio.gather(*tuple(bg_tasks), return_exceptions=True)
+        await runner.cleanup()
         await bot.session.close()
         await db_pool.close()
 
